@@ -329,7 +329,15 @@ async function saveFile(dataUrl, name) {
 }
 
 /* ---------- install as an app + offline + share-to-app ---------- */
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(e => console.warn('Offline mode unavailable:', e));
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  // When a new version has just been stored, show it straight away unless someone is mid-way
+  // through (building a pair, adjusting, trying on): then it appears next time the app opens.
+  const hadOld = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadOld && route() === 'link' && $('loading').hidden && !state.model) location.reload();
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(e => console.warn('Offline mode unavailable:', e));
+}
 (() => {
   const bar = $('installBar'), standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   if (standalone || localStorage.getItem('installDismissed')) return;
