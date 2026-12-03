@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#171a20">
+<meta name="theme-color" content="#0b0d12">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -11,7 +11,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<title>Shade Scanner – Sunglasses 3D Scan &amp; Virtual Try-On</title>
+<title>Shade Scanner – try on any sunglasses</title>
 <link rel="stylesheet" href="style.css">
 <script type="importmap">
 { "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
@@ -19,199 +19,134 @@
 <script src="vendor/mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
 </head>
 <body>
+<div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
+
 <div id="installBar" class="install-bar" hidden>
-  <span id="installText">Install Shade Scanner on your phone for full-screen, offline use.</span>
-  <button id="btnInstall" class="primary" hidden>Install</button>
-  <button id="btnInstallClose" class="ghost" aria-label="Dismiss">✕</button>
+  <span id="installText">Add Shade Scanner to your home screen.</span>
+  <button id="btnInstall" class="chip" hidden>Install</button>
+  <button id="btnInstallClose" class="chip ghost" aria-label="Dismiss">✕</button>
 </div>
-<header>
-  <div class="brand"><span class="logo">◐◑</span> Shade Scanner <small>offline 3D scan &amp; try-on</small></div>
-  <nav>
-    <button class="tab active" data-tab="scan">1 · Add glasses</button>
-    <button class="tab" data-tab="model">2 · 3D model</button>
-    <button class="tab" data-tab="try">3 · Try on</button>
+
+<header class="top">
+  <a class="brand" href="#/" aria-label="Shade Scanner home">
+    <svg viewBox="0 0 64 28" aria-hidden="true"><defs><linearGradient id="lg0" x1="0" x2="1"><stop offset="0" stop-color="#ffb14a"/><stop offset=".55" stop-color="#ff5c8a"/><stop offset="1" stop-color="#8a6bff"/></linearGradient></defs><path d="M3 6h22c1 0 2 1 2 2v5c0 6-4 10-10 10h-3C8 23 3 19 3 13z M37 8c0-1 1-2 2-2h22v7c0 6-5 10-11 10h-3c-6 0-10-4-10-10z" fill="url(#lg0)"/><path d="M27 9q5-3 10 0" stroke="url(#lg0)" stroke-width="2.4" fill="none"/></svg>
+    <span>Shade</span>
+  </a>
+  <nav class="steps" aria-label="Steps">
+    <button class="step" data-go="link"><i>1</i><span>Link</span></button>
+    <span class="bar"></span>
+    <button class="step" data-go="adjust" disabled><i>2</i><span>Adjust</span></button>
+    <span class="bar"></span>
+    <button class="step" data-go="try" disabled><i>3</i><span>Try on</span></button>
   </nav>
 </header>
 
 <main>
-  <!-- ============ SCAN ============ -->
-  <section id="tab-scan" class="tab-page active">
-    <aside class="panel">
-      <h3>From a shop listing</h3>
-      <p class="hint" style="margin-top:-4px">No need to photograph your sunglasses: the shop's product photos and sizes are used to build them.</p>
-      <div class="url-row"><input type="url" id="listingUrl" placeholder="Paste the listing's link (https://…)" autocomplete="off" spellcheck="false"><button id="btnListing" class="primary">Import</button></div>
-      <button id="btnPaste" class="paste">📋 Paste a photo, link or sizes</button>
-      <p class="hint" id="pasteHint"><b>On a phone:</b> in the shop's page, touch and hold the photo that shows the sunglasses from the front, tap <b>Copy</b>, then tap <b>📋 Paste</b> here. Add the sizes the same way (e.g. "52□18 145"), or type them below.</p>
-      <label class="drop slim" id="dropListing"><input type="file" accept="image/*" id="fileListing" multiple><b>Or add saved product photos</b></label>
-      <div id="listingImgs" class="listing-imgs"></div>
-      <div class="sizes">
-        <textarea id="listingText" rows="2" placeholder="Sizes from the listing, e.g. 52□18 145, or Lens width 52 mm, Bridge 18 mm, Arm 145 mm"></textarea>
-        <div class="size-grid">
-          <label>Lens width <span><input type="number" id="szLens" min="38" max="75" step="0.5" inputmode="decimal">mm</span></label>
-          <label>Bridge <span><input type="number" id="szBridge" min="10" max="30" step="0.5" inputmode="decimal">mm</span></label>
-          <label>Arm length <span><input type="number" id="szTemple" min="100" max="170" step="1" inputmode="decimal">mm</span></label>
-          <label>Lens height <span><input type="number" id="szLensH" min="18" max="70" step="0.5" inputmode="decimal">mm</span></label>
-          <label>Frame width <span><input type="number" id="szFrame" min="100" max="180" step="1" placeholder="auto" inputmode="decimal">mm</span></label>
-        </div>
-        <p class="hint" id="sizeInfo">Shops list sizes like <b>52□18 145</b>: lens width, bridge, arm length. The same code is usually printed inside an arm.</p>
-      </div>
-      <p class="hint"><a href="#" id="btnDemoListing">Try a demo listing</a></p>
+  <!-- ============ 1 · LINK ============ -->
+  <section class="page" id="page-link">
+    <div class="hero" id="heroForm">
+      <svg class="hero-shades" viewBox="0 0 320 130" aria-hidden="true">
+        <defs>
+          <linearGradient id="lensG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffb14a"/><stop offset=".5" stop-color="#ff5c8a"/><stop offset="1" stop-color="#7b5cff"/></linearGradient>
+          <linearGradient id="glint" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".75"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+          <clipPath id="lensClip"><path id="lensL" d="M22 26h104c6 0 10 4 10 10v18c0 32-22 52-54 52h-6C44 106 22 84 22 54z"/><path id="lensR" d="M184 36c0-6 4-10 10-10h104v28c0 30-22 52-54 52h-6c-32 0-54-20-54-52z"/></clipPath>
+        </defs>
+        <path d="M14 18h124c9 0 16 7 16 16v4q6-8 12 0v-4c0-9 7-16 16-16h124v36c0 42-29 64-64 64h-12c-34 0-60-22-62-60q-6-6-12 0c-2 38-28 60-62 60H82c-37 0-68-22-68-64z" fill="#14161d" stroke="#2a2f3b" stroke-width="2"/>
+        <g clip-path="url(#lensClip)">
+          <rect x="0" y="0" width="320" height="130" fill="url(#lensG)" opacity=".92"/>
+          <g class="glint"><rect x="-120" y="-20" width="70" height="170" fill="url(#glint)" transform="skewX(-22)"/></g>
+        </g>
+      </svg>
+      <h1>Try on <em>any</em> sunglasses</h1>
+      <p class="lead">Paste a link to a pair from any online shop. We build them in 3D, true to size, so you can see how they look on you.</p>
+      <form class="link-box" id="linkForm" autocomplete="off">
+        <input id="listingUrl" type="url" inputmode="url" placeholder="Paste the sunglasses' link" spellcheck="false" aria-label="Link to the sunglasses">
+        <button type="button" class="paste-btn" id="btnPasteLink" title="Paste" aria-label="Paste link">
+          <svg viewBox="0 0 24 24"><path d="M9 4h6v2H9z M7 5H5v15h14V5h-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        </button>
+        <button type="submit" class="go" aria-label="Go"><svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </form>
+      <div class="error" id="linkError" hidden></div>
+      <p class="sub"><a href="#" id="btnExample">No link handy? Try an example</a></p>
+      <input type="file" id="filePhotos" accept="image/*" multiple hidden>
+    </div>
 
-      <details id="ownPhotos">
-        <summary>Or use your own photos</summary>
-        <label class="drop" id="dropFront">
-          <input type="file" accept="image/*" id="fileFront">
-          <b>Front photo</b> <span>(required)</span><br>
-          <small>Tap to take or choose a photo: glasses facing the camera. A cut-out PNG with a transparent background works perfectly.</small>
-        </label>
-        <label class="drop" id="dropSide">
-          <input type="file" accept="image/*" id="fileSide">
-          <b>Side photo of one arm</b> <span>(optional)</span><br>
-          <small>Arm unfolded, shot from the side. Without it a matching arm is generated.</small>
-        </label>
-        <div class="row">
-          <button id="btnDemo">Load demo photos</button>
-          <button id="btnClearSide" class="ghost">Remove side photo</button>
-        </div>
-        <p class="hint">Or try the <a href="#" id="btnDemoClutter">messy-desk demo photo</a> (glasses among other objects).</p>
-      </details>
-
-      <details open>
-        <summary>Detection</summary>
-        <div class="ctl"><label>Background tolerance <output></output></label><input type="range" id="bgTol" min="8" max="140" value="45"></div>
-        <div class="ctl check"><label><input type="checkbox" id="removeShadows" checked> Ignore shadows on the background</label></div>
-        <div class="ctl"><label>Lens detection</label>
-          <select id="lensMode">
-            <option value="auto">Auto</option>
-            <option value="color">Lens colour (tinted lenses)</option>
-            <option value="clear">See-through lenses</option>
-            <option value="inset">Frame rim width (same colour lens &amp; frame)</option>
-          </select></div>
-        <div class="ctl"><label>Lens colour tolerance <output></output></label><input type="range" id="lensTol" min="10" max="200" value="70"></div>
-        <div class="ctl"><label>Rim width, % of frame <output></output></label><input type="range" id="rimPct" min="1.5" max="12" step="0.5" value="4.5"></div>
-        <div class="ctl"><label>Side photo: hinge end</label>
-          <select id="hinge"><option value="auto">Auto</option><option value="left">Left</option><option value="right">Right</option></select></div>
-        <p class="hint">Use the tools above the scan to fix the selection: <b>✨ Select</b> and tap the sunglasses, <b>🖌 Paint</b> / <b>⌫ Erase</b> to touch up, <b>◎ Lenses</b> to mark each lens. <a href="#" id="resetSeeds">Reset</a></p>
-      </details>
-
-      <details open id="sizeShape">
-        <summary>Real-world size &amp; shape</summary>
-        <div class="ctl"><label>Frame width (mm) <output></output></label><input type="range" id="frameWidthMm" min="100" max="180" value="140"></div>
-        <div class="ctl"><label>Frame thickness (mm) <output></output></label><input type="range" id="thicknessMm" min="1" max="9" step="0.5" value="4.5"></div>
-        <div class="ctl check"><label><input type="checkbox" id="symmetric" checked> Make left and right sides match</label></div>
-        <div class="ctl"><label>Wrap / curvature (mm) <output></output></label><input type="range" id="wrapMm" min="0" max="30" value="9"></div>
-        <div class="ctl"><label>Lens curvature (mm) <output></output></label><input type="range" id="lensBulgeMm" min="0" max="10" step="0.5" value="3"></div>
-        <div class="ctl"><label>Arm length (mm) <output></output></label><input type="range" id="templeLengthMm" min="100" max="170" value="145"></div>
-        <div class="ctl"><label>Arm thickness (mm) <output></output></label><input type="range" id="templeThicknessMm" min="1" max="7" step="0.5" value="3"></div>
-      </details>
-
-      <details id="materials">
-        <summary>Materials</summary>
-        <div class="ctl check"><label><input type="checkbox" id="lensUsePhoto" checked> Use photo colours on lenses</label></div>
-        <div class="ctl"><label>Lens tint (if not using photo)</label><input type="color" id="lensTint" value="#2b3a32"></div>
-        <div class="ctl"><label>Lens opacity <output></output></label><input type="range" id="lensOpacity" min="0.1" max="1" step="0.01" value="0.85"></div>
-        <div class="ctl"><label>Mirror coating <output></output></label><input type="range" id="lensMirror" min="0" max="1" step="0.05" value="0"></div>
-        <div class="ctl"><label>Frame gloss <output></output></label><input type="range" id="frameGloss" min="0" max="1" step="0.05" value="0.6"></div>
-        <div class="ctl"><label>Mesh detail <output></output></label><input type="range" id="gridRes" min="120" max="500" step="20" value="320"></div>
-      </details>
-
-      <button id="btnBuild" class="primary" disabled>Build 3D model →</button>
-    </aside>
-
-    <div class="workspace">
-      <div class="card">
-        <div class="card-h"><h4>Front scan</h4><span class="legend"><i class="lf"></i>frame <i class="ll"></i>lens</span></div>
-        <div class="seltools" id="selTools">
-          <div class="seg-btns" role="group" aria-label="Selection tool">
-            <button data-tool="ai" class="on" title="Tap the sunglasses: the on-device AI outlines them. Tap again to add missed parts.">✨ Select</button>
-            <button data-tool="paint" title="Paint over parts of the sunglasses that were missed">🖌 Paint</button>
-            <button data-tool="erase" title="Rub out things that aren't part of the sunglasses">⌫ Erase</button>
-            <button data-tool="lens" title="Tap the middle of each lens">◎ Lenses</button>
-          </div>
-          <label class="brush" id="brushCtl" hidden>Brush <input type="range" id="brushSize" min="0.5" max="8" step="0.25" value="2.5"></label>
-          <span class="grow"></span>
-          <button id="btnUndo" title="Undo the last change" disabled>↶ Undo</button>
-          <button id="btnResetSel" class="ghost" title="Go back to the automatic selection">Reset</button>
-        </div>
-        <p class="hint tool-hint" id="toolHint">Tap the sunglasses to select them with the on-device AI. Tap again on any part it missed. Drag a box to look only inside it.</p>
-        <div class="canvas-wrap" id="wrapFront"><canvas id="cvFront"></canvas><div class="empty">Import a listing or add a photo, or try the demo listing.</div><div class="busy" id="busyFront" hidden><span></span></div></div>
-        <div class="info" id="infoFront"></div>
-      </div>
-      <div class="card">
-        <div class="card-h"><h4>Side scan (arm)</h4><span class="legend"><i class="lf"></i>arm <i class="lh"></i>hinge end</span></div>
-        <div class="canvas-wrap small" id="wrapSide"><canvas id="cvSide"></canvas><div class="empty">Optional</div><div class="busy" id="busySide" hidden><span></span></div></div>
-        <div class="info">The same tools work here: ✨ tap the arm, or paint / erase.</div>
-      </div>
-      <div class="card tips">
-        <h4>Tips for a good scan</h4>
-        <ul>
-          <li>Easiest: import the shop listing. Its studio photos and sizes give the most accurate model.</li>
-          <li>With your own photo: use your phone's "lift subject" (touch and hold the sunglasses in the photo → Copy) and paste the cut-out here.</li>
-          <li>Otherwise put the glasses on a plain white or light-grey sheet of paper, lenses facing the camera, and tap them with ✨ Select.</li>
-          <li>Shoot straight on from about 40–60 cm away, with even light and no hard shadows.</li>
-          <li>Fill most of the frame with the glasses, keeping a little background around them.</li>
-          <li>Measure the frame width across the front (it's often printed inside an arm, e.g. 52□18 140 = 140 mm arm length).</li>
-        </ul>
-      </div>
+    <div class="loading" id="loading" hidden>
+      <div class="spinner-shades"><svg viewBox="0 0 320 130" aria-hidden="true"><path d="M22 26h104c6 0 10 4 10 10v18c0 32-22 52-54 52h-6C44 106 22 84 22 54z M184 36c0-6 4-10 10-10h104v28c0 30-22 52-54 52h-6c-32 0-54-20-54-52z" fill="url(#lensG)"/><path d="M136 40q24-14 48 0" stroke="url(#lensG)" stroke-width="6" fill="none"/></svg></div>
+      <h2 id="loadingTitle">Getting your sunglasses…</h2>
+      <ol class="checklist">
+        <li data-s="read">Opening the listing</li>
+        <li data-s="photos">Finding the best photos</li>
+        <li data-s="measure">Measuring the frame</li>
+        <li data-s="build">Building them in 3D</li>
+      </ol>
     </div>
   </section>
 
-  <!-- ============ MODEL ============ -->
-  <section id="tab-model" class="tab-page">
-    <div class="viewer-wrap">
+  <!-- ============ 2 · ADJUST ============ -->
+  <section class="page" id="page-adjust" hidden>
+    <div class="viewer-card">
       <div id="viewer"></div>
-      <div class="toolbar">
-        <label><input type="checkbox" id="autoRotate" checked> Auto-rotate</label>
-        <label><input type="checkbox" id="showHead"> Mannequin head</label>
-        <label><input type="checkbox" id="wireframe"> Wireframe</label>
-        <span class="sep"></span>
-        <button id="btnExport">Export .glb</button>
-        <label class="btn">Import .glb<input type="file" id="fileGlb" accept=".glb,.gltf" hidden></label>
-        <button id="btnShot3d">Save image</button>
-        <button id="btnSavePair">Save to my pairs</button>
-        <button id="btnGoTry" class="primary">Try them on →</button>
+      <span class="orbit-hint">Drag to turn · pinch to zoom</span>
+    </div>
+    <div class="panel">
+      <div class="pair-head">
+        <img id="pairThumb" alt="">
+        <div><h2 id="pairTitle">Your sunglasses</h2><p id="pairSizes" class="muted"></p></div>
       </div>
-      <div class="stats" id="modelStats">No model yet – scan some photos first.</div>
+      <div class="slider">
+        <label for="adjWidth">Width <output id="outWidth"></output></label>
+        <input type="range" id="adjWidth" min="105" max="180" step="1" value="140">
+        <small>Across the front, hinge to hinge</small>
+      </div>
+      <div class="slider">
+        <label for="adjArm">Arm length <output id="outArm"></output></label>
+        <input type="range" id="adjArm" min="110" max="165" step="1" value="145">
+        <small>From the hinge to the tip</small>
+      </div>
+      <button class="link-btn" id="btnResetSize">Reset to the listing's size</button>
+      <button class="primary big" id="btnToTry">Try them on <span>→</span></button>
+      <details class="other-photo" id="otherPhoto">
+        <summary>Doesn't look right? Pick another photo</summary>
+        <div class="thumbs" id="thumbs"></div>
+      </details>
     </div>
   </section>
 
-  <!-- ============ TRY ON ============ -->
-  <section id="tab-try" class="tab-page">
-    <div class="try-wrap">
-      <div class="stage-outer">
-        <div id="stage">
-          <video id="video" playsinline muted></video>
-          <img id="photo" alt="">
-          <div class="stage-empty" id="stageEmpty">Start your camera or open a selfie to try the sunglasses on.</div>
+  <!-- ============ 3 · TRY ON ============ -->
+  <section class="page" id="page-try" hidden>
+    <div class="stage-outer">
+      <div id="stage">
+        <video id="video" playsinline muted></video>
+        <img id="photo" alt="">
+        <div class="stage-empty" id="stageEmpty">
+          <p>See them on your face</p>
+          <div class="choice">
+            <button class="primary" id="btnCam">📷 Use my camera</button>
+            <button class="glass" id="btnSelfie">🖼 Use a photo</button>
+          </div>
         </div>
       </div>
-      <aside class="panel">
-        <h3>Try on</h3>
-        <p class="hint" style="margin-top:-4px">Face the camera in even light. Your face is measured from your iris, so the glasses appear at their true size.</p>
-        <div class="row"><button id="btnCam" class="primary">Start camera</button><button id="btnStopCam" class="ghost">Stop</button></div>
-        <label class="drop slim" id="dropSelfie"><input type="file" accept="image/*" id="fileSelfie"><b>Or use a selfie photo</b></label>
-        <div class="ctl"><label>Size <output></output></label><input type="range" id="tSize" min="0.7" max="1.3" step="0.01" value="1"></div>
-        <div class="ctl"><label>Height (mm) <output></output></label><input type="range" id="tOffY" min="-20" max="20" step="0.5" value="0"></div>
-        <div class="ctl"><label>Distance from face (mm) <output></output></label><input type="range" id="tOffZ" min="-20" max="30" step="0.5" value="1"></div>
-        <div class="ctl"><label>Tilt adjust (°) <output></output></label><input type="range" id="tTilt" min="-15" max="15" step="1" value="0"></div>
-        <div class="ctl"><label>Contact shadow <output></output></label><input type="range" id="tShadow" min="0" max="0.8" step="0.05" value="0.45"></div>
-        <div class="ctl"><label>Smoothing <output></output></label><input type="range" id="tSmooth" min="0" max="0.95" step="0.05" value="0.55"></div>
-        <div class="ctl check"><label><input type="checkbox" id="tMirror" checked> Mirror camera</label></div>
-        <div class="ctl check"><label><input type="checkbox" id="tLight" checked> Match the room's lighting</label></div>
-        <div class="ctl check"><label><input type="checkbox" id="tOcc"> Show face / head occluders (debug)</label></div>
-        <button id="btnSnap">📸 Save snapshot</button>
-
-        <h3 class="sect">Do they suit me?</h3>
-        <div id="fitCard" class="fit"><p class="hint">Start the camera or open a selfie to measure your face.</p></div>
-
-        <h3 class="sect">My pairs <small>wearing: <span id="currentPair">–</span></small></h3>
-        <div id="pairs" class="pairs"></div>
-        <p class="hint">All tracking and photo analysis runs locally on your device. Nothing is uploaded.</p>
-      </aside>
+    </div>
+    <div class="panel">
+      <div class="try-actions">
+        <button class="glass" id="btnCam2">📷 Camera</button>
+        <button class="glass" id="btnSelfie2">🖼 Photo</button>
+        <button class="glass" id="btnSnap">⤓ Save</button>
+      </div>
+      <div id="fitCard" class="fit"><h3>Do they suit me?</h3><p class="muted">Start your camera or use a photo, and we'll measure your face and check the fit.</p></div>
+      <details class="fine">
+        <summary>Fine-tune the fit</summary>
+        <div class="slider"><label for="tSize">Size <output></output></label><input type="range" id="tSize" min="0.85" max="1.15" step="0.01" value="1"></div>
+        <div class="slider"><label for="tOffY">Height on nose <output></output></label><input type="range" id="tOffY" min="-15" max="15" step="0.5" value="0"></div>
+      </details>
+      <input type="file" id="fileSelfie" accept="image/*" hidden>
+      <p class="muted tiny">Your camera and photos stay on your phone. Nothing is uploaded.</p>
     </div>
   </section>
 </main>
-<footer id="status">Ready. Import a shop listing for your sunglasses (or add a photo) to begin.</footer>
+
+<div class="toast" id="toast" role="status" hidden></div>
 <script type="module" src="js/main.js"></script>
 </body>
 </html>

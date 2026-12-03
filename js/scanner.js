@@ -717,7 +717,7 @@ export function viewScores(canvas) {
     if (ar > 3.2) side = Math.min(1, 0.4 + (ar - 3.2) / 4) * Math.min(1, sd.box.w / sd.w / 0.45) * (1 - iou * 0.5)
       / (1 + 0.35 * (sd.others || []).length); // one long object on its own, not a line of text or a busy scene
   } catch { /* no arm */ }
-  return { front, side, cutout: !!alpha };
+  return { front, side, transparent: !!alpha };
 }
 
 /**

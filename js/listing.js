@@ -19,22 +19,43 @@ async function hasLauncher() {
 
 export class ListingBlocked extends Error {}
 
-/** Download a URL as a Response: through the local launcher on computers, else directly. */
-async function download(url) {
+// Phones can't read other shops' pages directly (the browser forbids it), so the page and its photos
+// are fetched through a free public relay. The relay only sees the product link and photo addresses.
+// (The computer version downloads them itself through the local launcher and never uses a relay.)
+const RELAYS = [
+  u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
+  u => 'https://corsproxy.io/?url=' + encodeURIComponent(u),
+  u => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u),
+];
+let goodRelay = -1;
+async function timedFetch(url, ms, opts = {}) {
+  const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms);
+  try { return await fetch(url, { ...opts, signal: ac.signal, credentials: 'omit' }); } finally { clearTimeout(t); }
+}
+
+/** Download a URL as a Response: through the local launcher on computers, else directly or via a relay. */
+async function download(url, kind = 'page') {
   if (await hasLauncher()) {
     const r = await fetch('fetch?url=' + encodeURIComponent(url), { headers: { 'X-Shade-Scanner': '1' } });
     if (!r.ok) throw new Error(await r.text());
     return r;
   }
-  let r;
-  try { r = await fetch(url, { mode: 'cors', credentials: 'omit' }); }
-  catch { throw new ListingBlocked('blocked'); } // the shop doesn't allow other sites to read it
-  if (!r.ok) throw new Error(`The shop answered ${r.status}.`);
-  return r;
+  // many image CDNs allow direct reading; shop pages almost never do
+  if (kind === 'image') { try { const r = await timedFetch(url, 12000, { mode: 'cors' }); if (r.ok) return r; } catch { /* use a relay */ } }
+  const order = goodRelay >= 0 ? [goodRelay, ...RELAYS.keys()].filter((v, i, a) => a.indexOf(v) === i) : [...RELAYS.keys()];
+  let last = null;
+  for (const i of order) {
+    try {
+      const r = await timedFetch(RELAYS[i](url), kind === 'page' ? 20000 : 15000);
+      if (r.ok) { goodRelay = i; return r; }
+      last = new Error(`The shop answered ${r.status}.`);
+    } catch (e) { last = e; }
+  }
+  throw new ListingBlocked(last ? last.message : 'blocked');
 }
 
 export async function downloadImage(url) {
-  const r = await download(url);
+  const r = await download(url, 'image');
   const blob = await r.blob();
   if (!/^image\//.test(blob.type) && blob.size < 2000) throw new Error('not an image');
   const bmpUrl = URL.createObjectURL(blob);
@@ -52,6 +73,8 @@ export async function fetchListing(url) {
   const finalUrl = decodeURIComponent(r.headers.get('X-Final-URL') || '') || url;
   const html = await r.text();
   const info = parseListingHTML(html, finalUrl);
+  if (!info.images.length && /just a moment|attention required|access denied|captcha|robot check|are you a human|enable javascript/i.test(info.title + ' ' + html.slice(0, 4000)))
+    throw new ListingBlocked('This shop blocks automatic reading of its pages.');
   // Shopify shops also publish the product as JSON, with the full photo gallery.
   if (/cdn\.shopify\.com|Shopify\.theme|shopify-section/i.test(html) && /\/products\/[^/?#]+/.test(new URL(finalUrl).pathname)) {
     try {

@@ -1,8 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 // Approximate head (mm) in the glasses' coordinate system: x right, y up, z towards the viewer.
 // Origin = between the lenses at lens-centre height, on the back face of the frame.
@@ -17,30 +15,30 @@ export function makeHeadMesh(material, extraWidth = 0) {
 }
 
 export class Viewer {
-  constructor(container) {
+  constructor(container, { transparent = false, grid = true } = {}) {
     this.container = container;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: transparent });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x1d2026);
+    if (transparent) this.renderer.setClearColor(0x000000, 0); else this.scene.background = new THREE.Color(0x1d2026);
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     const key = new THREE.DirectionalLight(0xffffff, 1.2); key.position.set(80, 150, 200);
     this.scene.add(key, new THREE.AmbientLight(0xffffff, 0.25));
 
     this.camera = new THREE.PerspectiveCamera(35, 1, 1, 5000);
-    this.camera.position.set(170, 60, 260);
+    this.camera.position.set(120, 45, 300);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(0, 0, -40);
     this.controls.enableDamping = true;
     this.controls.autoRotate = true;
-    this.controls.autoRotateSpeed = 1.2;
+    this.controls.autoRotateSpeed = 1.0;
+    this.controls.minDistance = 160; this.controls.maxDistance = 700;
 
-    const grid = new THREE.GridHelper(400, 20, 0x3a3f4a, 0x2a2e36); grid.position.y = -130;
-    this.scene.add(grid);
+    if (grid) { const g = new THREE.GridHelper(400, 20, 0x3a3f4a, 0x2a2e36); g.position.y = -130; this.scene.add(g); }
 
     this.head = makeHeadMesh(new THREE.MeshStandardMaterial({ color: 0xc9a58c, roughness: 0.75 }));
     this.head.visible = false;
@@ -65,23 +63,5 @@ export class Viewer {
   }
   setWireframe(on) {
     this.model?.traverse(o => { if (o.isMesh) o.material.wireframe = on; });
-  }
-  exportGLB() {
-    return new Promise((resolve, reject) => {
-      const ex = new GLTFExporter();
-      ex.parse(this.model, buf => resolve(new Blob([buf], { type: 'model/gltf-binary' })), reject, { binary: true });
-    });
-  }
-  static async importGLB(file) {
-    const buf = await file.arrayBuffer();
-    const gltf = await new GLTFLoader().parseAsync(buf, '');
-    const g = gltf.scene;
-    g.traverse(o => {
-      if (o.isMesh && o.material) {
-        o.material.side = THREE.DoubleSide;
-        if (/lens/i.test(o.name) || /lens/i.test(o.parent?.name || '')) { o.material.depthWrite = false; o.renderOrder = 2; }
-      }
-    });
-    return g;
   }
 }

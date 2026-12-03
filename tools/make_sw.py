@@ -14,9 +14,8 @@ for dp, dn, fn in os.walk(ROOT):
             continue
         with open(os.path.join(dp, f), 'rb') as fh:
             h.update(rel.encode()); h.update(fh.read())
-        # Not installed up front, cached on first use instead: the non-SIMD face-tracking runtime
-        # (old devices only) and the tap-to-select AI (about 21 MB; the app fetches it in the background).
-        if 'face_mesh_solution_wasm_bin' in rel or rel.startswith(('vendor/mediapipe/tasks-vision/wasm/', 'vendor/models/')):
+        # the non-SIMD face-tracking runtime is only for old devices: cached on first use instead
+        if 'face_mesh_solution_wasm_bin' in rel:
             continue
         files.append('./' + rel)
 files.sort()

@@ -97,12 +97,12 @@ export class TryOn {
   async init() {
     if (this.faceMesh) return;
     if (!window.FaceMesh) throw new Error('Face tracking library failed to load.');
-    this.onStatus('Loading face-tracking model (runs offline on your computer)…');
+    this.onStatus('Loading face tracking…');
     this.faceMesh = new window.FaceMesh({ locateFile: f => `vendor/mediapipe/face_mesh/${f}` });
     this.faceMesh.setOptions({ maxNumFaces: 1, refineLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5, selfieMode: false });
     this.faceMesh.onResults(r => this.onResults(r));
     await this.faceMesh.initialize();
-    this.onStatus('Face tracking ready.');
+    this.onStatus('Face tracking ready.', 'quiet');
   }
 
   // Rotate the temple arms about their hinges (the front stays put), like real hinged arms.
@@ -225,7 +225,7 @@ export class TryOn {
     this.source = 'camera'; this.firstPose = true; this.eyeSpanMm = null; this.meas = null;
     this.faceMesh.reset();
     this.stage.classList.toggle('mirror', this.settings.mirror);
-    this.onStatus('Camera running. Look straight at the screen for a moment so your face can be measured.');
+    this.onStatus('Look straight at the screen for a moment so we can measure your face.');
   }
 
   stopCamera() {
@@ -246,7 +246,7 @@ export class TryOn {
     this.faceMesh.reset();
     await this.faceMesh.send({ image: this.image });
     if (!this.hasFace) { this.faceMesh.reset(); await this.faceMesh.send({ image: this.image }); }
-    this.onStatus(this.hasFace ? 'Face found. Use the sliders to fine-tune the fit.' : 'No face found in this photo. Try a clear, front-facing photo.');
+    this.onStatus(this.hasFace ? 'Face found. Check the fit below.' : 'No face found in this photo. Try a clear, front-facing photo.');
   }
 
   onResults(res) {
