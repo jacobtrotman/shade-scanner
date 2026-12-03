@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#171a20">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Shade Scanner">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<title>Shade Scanner – Sunglasses 3D Scan &amp; Virtual Try-On</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+<script src="vendor/mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+</head>
+<body>
+<div id="installBar" class="install-bar" hidden>
+  <span id="installText">Install Shade Scanner on your phone for full-screen, offline use.</span>
+  <button id="btnInstall" class="primary" hidden>Install</button>
+  <button id="btnInstallClose" class="ghost" aria-label="Dismiss">✕</button>
+</div>
+<header>
+  <div class="brand"><span class="logo">◐◑</span> Shade Scanner <small>offline 3D scan &amp; try-on</small></div>
+  <nav>
+    <button class="tab active" data-tab="scan">1 · Scan photos</button>
+    <button class="tab" data-tab="model">2 · 3D model</button>
+    <button class="tab" data-tab="try">3 · Try on</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ============ SCAN ============ -->
+  <section id="tab-scan" class="tab-page active">
+    <aside class="panel">
+      <h3>Photos</h3>
+      <label class="drop" id="dropFront">
+        <input type="file" accept="image/*" id="fileFront">
+        <b>Front photo</b> <span>(required)</span><br>
+        <small>Tap to take or choose a photo: glasses facing the camera, lying flat on a plain background.</small>
+      </label>
+      <label class="drop" id="dropSide">
+        <input type="file" accept="image/*" id="fileSide">
+        <b>Side photo of one arm</b> <span>(optional)</span><br>
+        <small>Arm unfolded, shot from the side. Without it a matching arm is generated.</small>
+      </label>
+      <div class="row">
+        <button id="btnDemo">Load demo photos</button>
+        <button id="btnClearSide" class="ghost">Remove side photo</button>
+      </div>
+      <p class="hint">Or try the <a href="#" id="btnDemoClutter">messy-desk demo photo</a> (glasses among other objects).</p>
+
+      <details open>
+        <summary>Detection</summary>
+        <div class="ctl"><label>Background tolerance <output></output></label><input type="range" id="bgTol" min="8" max="140" value="45"></div>
+        <div class="ctl check"><label><input type="checkbox" id="removeShadows" checked> Ignore shadows on the background</label></div>
+        <div class="ctl"><label>Lens detection</label>
+          <select id="lensMode">
+            <option value="auto">Auto</option>
+            <option value="color">Lens colour (tinted lenses)</option>
+            <option value="clear">See-through lenses</option>
+            <option value="inset">Frame rim width (same colour lens &amp; frame)</option>
+          </select></div>
+        <div class="ctl"><label>Lens colour tolerance <output></output></label><input type="range" id="lensTol" min="10" max="200" value="70"></div>
+        <div class="ctl"><label>Rim width, % of frame <output></output></label><input type="range" id="rimPct" min="1.5" max="12" step="0.5" value="4.5"></div>
+        <div class="ctl"><label>Side photo: hinge end</label>
+          <select id="hinge"><option value="auto">Auto</option><option value="left">Left</option><option value="right">Right</option></select></div>
+        <p class="hint">In the front scan: <b>drag a box</b> around the sunglasses if other things get picked up, <b>tap an outlined object</b> to use it instead, or <b>tap a lens</b> to move its marker. <a href="#" id="resetSeeds">Reset</a></p>
+      </details>
+
+      <details open>
+        <summary>Real-world size &amp; shape</summary>
+        <div class="ctl"><label>Frame width (mm) <output></output></label><input type="range" id="frameWidthMm" min="110" max="165" value="140"></div>
+        <div class="ctl"><label>Frame thickness (mm) <output></output></label><input type="range" id="thicknessMm" min="1" max="9" step="0.5" value="4.5"></div>
+        <div class="ctl"><label>Wrap / curvature (mm) <output></output></label><input type="range" id="wrapMm" min="0" max="30" value="9"></div>
+        <div class="ctl"><label>Lens curvature (mm) <output></output></label><input type="range" id="lensBulgeMm" min="0" max="10" step="0.5" value="3"></div>
+        <div class="ctl"><label>Arm length (mm) <output></output></label><input type="range" id="templeLengthMm" min="120" max="160" value="145"></div>
+        <div class="ctl"><label>Arm thickness (mm) <output></output></label><input type="range" id="templeThicknessMm" min="1" max="7" step="0.5" value="3"></div>
+      </details>
+
+      <details>
+        <summary>Materials</summary>
+        <div class="ctl check"><label><input type="checkbox" id="lensUsePhoto" checked> Use photo colours on lenses</label></div>
+        <div class="ctl"><label>Lens tint (if not using photo)</label><input type="color" id="lensTint" value="#2b3a32"></div>
+        <div class="ctl"><label>Lens opacity <output></output></label><input type="range" id="lensOpacity" min="0.1" max="1" step="0.01" value="0.85"></div>
+        <div class="ctl"><label>Mirror coating <output></output></label><input type="range" id="lensMirror" min="0" max="1" step="0.05" value="0"></div>
+        <div class="ctl"><label>Frame gloss <output></output></label><input type="range" id="frameGloss" min="0" max="1" step="0.05" value="0.6"></div>
+        <div class="ctl"><label>Mesh detail <output></output></label><input type="range" id="gridRes" min="120" max="500" step="20" value="320"></div>
+      </details>
+
+      <button id="btnBuild" class="primary" disabled>Build 3D model →</button>
+    </aside>
+
+    <div class="workspace">
+      <div class="card">
+        <div class="card-h"><h4>Front scan</h4><span class="legend"><i class="lf"></i>frame <i class="ll"></i>lens</span></div>
+        <div class="canvas-wrap" id="wrapFront"><canvas id="cvFront"></canvas><div class="empty">Add a front photo, or load the demo.</div></div>
+        <div class="info" id="infoFront"></div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h4>Side scan (arm)</h4><span class="legend"><i class="lf"></i>arm <i class="lh"></i>hinge end</span></div>
+        <div class="canvas-wrap small" id="wrapSide"><canvas id="cvSide"></canvas><div class="empty">Optional</div></div>
+      </div>
+      <div class="card tips">
+        <h4>Tips for a good scan</h4>
+        <ul>
+          <li>Put the glasses on a plain white or light-grey sheet of paper, lenses facing the camera.</li>
+          <li>Shoot straight on from about 40–60 cm away, with even light and no hard shadows.</li>
+          <li>Fill most of the frame with the glasses, keeping a little background around them.</li>
+          <li>Measure the frame width across the front (it's often printed inside an arm, e.g. 52□18 140 = 140 mm arm length).</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ MODEL ============ -->
+  <section id="tab-model" class="tab-page">
+    <div class="viewer-wrap">
+      <div id="viewer"></div>
+      <div class="toolbar">
+        <label><input type="checkbox" id="autoRotate" checked> Auto-rotate</label>
+        <label><input type="checkbox" id="showHead"> Mannequin head</label>
+        <label><input type="checkbox" id="wireframe"> Wireframe</label>
+        <span class="sep"></span>
+        <button id="btnExport">Export .glb</button>
+        <label class="btn">Import .glb<input type="file" id="fileGlb" accept=".glb,.gltf" hidden></label>
+        <button id="btnShot3d">Save image</button>
+        <button id="btnSavePair">Save to my pairs</button>
+        <button id="btnGoTry" class="primary">Try them on →</button>
+      </div>
+      <div class="stats" id="modelStats">No model yet – scan some photos first.</div>
+    </div>
+  </section>
+
+  <!-- ============ TRY ON ============ -->
+  <section id="tab-try" class="tab-page">
+    <div class="try-wrap">
+      <div class="stage-outer">
+        <div id="stage">
+          <video id="video" playsinline muted></video>
+          <img id="photo" alt="">
+          <div class="stage-empty" id="stageEmpty">Start your camera or open a selfie to try the sunglasses on.</div>
+        </div>
+      </div>
+      <aside class="panel">
+        <h3>Try on</h3>
+        <p class="hint" style="margin-top:-4px">Face the camera in even light. Your face is measured from your iris, so the glasses appear at their true size.</p>
+        <div class="row"><button id="btnCam" class="primary">Start camera</button><button id="btnStopCam" class="ghost">Stop</button></div>
+        <label class="drop slim" id="dropSelfie"><input type="file" accept="image/*" id="fileSelfie"><b>Or use a selfie photo</b></label>
+        <div class="ctl"><label>Size <output></output></label><input type="range" id="tSize" min="0.7" max="1.3" step="0.01" value="1"></div>
+        <div class="ctl"><label>Height (mm) <output></output></label><input type="range" id="tOffY" min="-20" max="20" step="0.5" value="0"></div>
+        <div class="ctl"><label>Distance from face (mm) <output></output></label><input type="range" id="tOffZ" min="-20" max="30" step="0.5" value="1"></div>
+        <div class="ctl"><label>Tilt adjust (°) <output></output></label><input type="range" id="tTilt" min="-15" max="15" step="1" value="0"></div>
+        <div class="ctl"><label>Contact shadow <output></output></label><input type="range" id="tShadow" min="0" max="0.8" step="0.05" value="0.45"></div>
+        <div class="ctl"><label>Smoothing <output></output></label><input type="range" id="tSmooth" min="0" max="0.95" step="0.05" value="0.55"></div>
+        <div class="ctl check"><label><input type="checkbox" id="tMirror" checked> Mirror camera</label></div>
+        <div class="ctl check"><label><input type="checkbox" id="tLight" checked> Match the room's lighting</label></div>
+        <div class="ctl check"><label><input type="checkbox" id="tOcc"> Show face / head occluders (debug)</label></div>
+        <button id="btnSnap">📸 Save snapshot</button>
+
+        <h3 class="sect">Do they suit me?</h3>
+        <div id="fitCard" class="fit"><p class="hint">Start the camera or open a selfie to measure your face.</p></div>
+
+        <h3 class="sect">My pairs <small>wearing: <span id="currentPair">–</span></small></h3>
+        <div id="pairs" class="pairs"></div>
+        <p class="hint">All tracking runs locally on your computer. Nothing is uploaded.</p>
+      </aside>
+    </div>
+  </section>
+</main>
+<footer id="status">Ready. Load a front photo of your sunglasses to begin.</footer>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
