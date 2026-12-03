@@ -27,7 +27,7 @@
 <header>
   <div class="brand"><span class="logo">◐◑</span> Shade Scanner <small>offline 3D scan &amp; try-on</small></div>
   <nav>
-    <button class="tab active" data-tab="scan">1 · Scan photos</button>
+    <button class="tab active" data-tab="scan">1 · Add glasses</button>
     <button class="tab" data-tab="model">2 · 3D model</button>
     <button class="tab" data-tab="try">3 · Try on</button>
   </nav>
@@ -37,24 +37,44 @@
   <!-- ============ SCAN ============ -->
   <section id="tab-scan" class="tab-page active">
     <aside class="panel">
-      <h3>Photos</h3>
-      <label class="drop" id="dropFront">
-        <input type="file" accept="image/*" id="fileFront">
-        <b>Front photo</b> <span>(required)</span><br>
-        <small>Tap to take or choose a photo: glasses facing the camera. A cut-out PNG with a transparent background works perfectly.</small>
-      </label>
-      <button id="btnPaste" class="paste">📋 Paste cut-out</button>
-      <p class="hint" id="pasteHint">Best result: lift the sunglasses out of a photo with your phone, then paste them here. <b>iPhone:</b> in Photos, touch and hold the sunglasses, tap <b>Copy</b>. <b>Samsung:</b> in Gallery, touch and hold them, tap <b>Copy</b>. On a computer press <b>Ctrl/⌘+V</b>.</p>
-      <label class="drop" id="dropSide">
-        <input type="file" accept="image/*" id="fileSide">
-        <b>Side photo of one arm</b> <span>(optional)</span><br>
-        <small>Arm unfolded, shot from the side. Without it a matching arm is generated.</small>
-      </label>
-      <div class="row">
-        <button id="btnDemo">Load demo photos</button>
-        <button id="btnClearSide" class="ghost">Remove side photo</button>
+      <h3>From a shop listing</h3>
+      <p class="hint" style="margin-top:-4px">No need to photograph your sunglasses: the shop's product photos and sizes are used to build them.</p>
+      <div class="url-row"><input type="url" id="listingUrl" placeholder="Paste the listing's link (https://…)" autocomplete="off" spellcheck="false"><button id="btnListing" class="primary">Import</button></div>
+      <button id="btnPaste" class="paste">📋 Paste a photo, link or sizes</button>
+      <p class="hint" id="pasteHint"><b>On a phone:</b> in the shop's page, touch and hold the photo that shows the sunglasses from the front, tap <b>Copy</b>, then tap <b>📋 Paste</b> here. Add the sizes the same way (e.g. "52□18 145"), or type them below.</p>
+      <label class="drop slim" id="dropListing"><input type="file" accept="image/*" id="fileListing" multiple><b>Or add saved product photos</b></label>
+      <div id="listingImgs" class="listing-imgs"></div>
+      <div class="sizes">
+        <textarea id="listingText" rows="2" placeholder="Sizes from the listing, e.g. 52□18 145, or Lens width 52 mm, Bridge 18 mm, Arm 145 mm"></textarea>
+        <div class="size-grid">
+          <label>Lens width <span><input type="number" id="szLens" min="38" max="75" step="0.5" inputmode="decimal">mm</span></label>
+          <label>Bridge <span><input type="number" id="szBridge" min="10" max="30" step="0.5" inputmode="decimal">mm</span></label>
+          <label>Arm length <span><input type="number" id="szTemple" min="100" max="170" step="1" inputmode="decimal">mm</span></label>
+          <label>Lens height <span><input type="number" id="szLensH" min="18" max="70" step="0.5" inputmode="decimal">mm</span></label>
+          <label>Frame width <span><input type="number" id="szFrame" min="100" max="180" step="1" placeholder="auto" inputmode="decimal">mm</span></label>
+        </div>
+        <p class="hint" id="sizeInfo">Shops list sizes like <b>52□18 145</b>: lens width, bridge, arm length. The same code is usually printed inside an arm.</p>
       </div>
-      <p class="hint">Or try the <a href="#" id="btnDemoClutter">messy-desk demo photo</a> (glasses among other objects).</p>
+      <p class="hint"><a href="#" id="btnDemoListing">Try a demo listing</a></p>
+
+      <details id="ownPhotos">
+        <summary>Or use your own photos</summary>
+        <label class="drop" id="dropFront">
+          <input type="file" accept="image/*" id="fileFront">
+          <b>Front photo</b> <span>(required)</span><br>
+          <small>Tap to take or choose a photo: glasses facing the camera. A cut-out PNG with a transparent background works perfectly.</small>
+        </label>
+        <label class="drop" id="dropSide">
+          <input type="file" accept="image/*" id="fileSide">
+          <b>Side photo of one arm</b> <span>(optional)</span><br>
+          <small>Arm unfolded, shot from the side. Without it a matching arm is generated.</small>
+        </label>
+        <div class="row">
+          <button id="btnDemo">Load demo photos</button>
+          <button id="btnClearSide" class="ghost">Remove side photo</button>
+        </div>
+        <p class="hint">Or try the <a href="#" id="btnDemoClutter">messy-desk demo photo</a> (glasses among other objects).</p>
+      </details>
 
       <details open>
         <summary>Detection</summary>
@@ -74,17 +94,18 @@
         <p class="hint">Use the tools above the scan to fix the selection: <b>✨ Select</b> and tap the sunglasses, <b>🖌 Paint</b> / <b>⌫ Erase</b> to touch up, <b>◎ Lenses</b> to mark each lens. <a href="#" id="resetSeeds">Reset</a></p>
       </details>
 
-      <details open>
+      <details open id="sizeShape">
         <summary>Real-world size &amp; shape</summary>
-        <div class="ctl"><label>Frame width (mm) <output></output></label><input type="range" id="frameWidthMm" min="110" max="165" value="140"></div>
+        <div class="ctl"><label>Frame width (mm) <output></output></label><input type="range" id="frameWidthMm" min="100" max="180" value="140"></div>
         <div class="ctl"><label>Frame thickness (mm) <output></output></label><input type="range" id="thicknessMm" min="1" max="9" step="0.5" value="4.5"></div>
+        <div class="ctl check"><label><input type="checkbox" id="symmetric" checked> Make left and right sides match</label></div>
         <div class="ctl"><label>Wrap / curvature (mm) <output></output></label><input type="range" id="wrapMm" min="0" max="30" value="9"></div>
         <div class="ctl"><label>Lens curvature (mm) <output></output></label><input type="range" id="lensBulgeMm" min="0" max="10" step="0.5" value="3"></div>
-        <div class="ctl"><label>Arm length (mm) <output></output></label><input type="range" id="templeLengthMm" min="120" max="160" value="145"></div>
+        <div class="ctl"><label>Arm length (mm) <output></output></label><input type="range" id="templeLengthMm" min="100" max="170" value="145"></div>
         <div class="ctl"><label>Arm thickness (mm) <output></output></label><input type="range" id="templeThicknessMm" min="1" max="7" step="0.5" value="3"></div>
       </details>
 
-      <details>
+      <details id="materials">
         <summary>Materials</summary>
         <div class="ctl check"><label><input type="checkbox" id="lensUsePhoto" checked> Use photo colours on lenses</label></div>
         <div class="ctl"><label>Lens tint (if not using photo)</label><input type="color" id="lensTint" value="#2b3a32"></div>
@@ -113,7 +134,7 @@
           <button id="btnResetSel" class="ghost" title="Go back to the automatic selection">Reset</button>
         </div>
         <p class="hint tool-hint" id="toolHint">Tap the sunglasses to select them with the on-device AI. Tap again on any part it missed. Drag a box to look only inside it.</p>
-        <div class="canvas-wrap" id="wrapFront"><canvas id="cvFront"></canvas><div class="empty">Add a front photo, or load the demo.</div><div class="busy" id="busyFront" hidden><span></span></div></div>
+        <div class="canvas-wrap" id="wrapFront"><canvas id="cvFront"></canvas><div class="empty">Import a listing or add a photo, or try the demo listing.</div><div class="busy" id="busyFront" hidden><span></span></div></div>
         <div class="info" id="infoFront"></div>
       </div>
       <div class="card">
@@ -124,7 +145,8 @@
       <div class="card tips">
         <h4>Tips for a good scan</h4>
         <ul>
-          <li>Easiest: use your phone's "lift subject" (touch and hold the sunglasses in the photo → Copy) and paste the cut-out here.</li>
+          <li>Easiest: import the shop listing. Its studio photos and sizes give the most accurate model.</li>
+          <li>With your own photo: use your phone's "lift subject" (touch and hold the sunglasses in the photo → Copy) and paste the cut-out here.</li>
           <li>Otherwise put the glasses on a plain white or light-grey sheet of paper, lenses facing the camera, and tap them with ✨ Select.</li>
           <li>Shoot straight on from about 40–60 cm away, with even light and no hard shadows.</li>
           <li>Fill most of the frame with the glasses, keeping a little background around them.</li>
@@ -189,7 +211,7 @@
     </div>
   </section>
 </main>
-<footer id="status">Ready. Load a front photo of your sunglasses to begin.</footer>
+<footer id="status">Ready. Import a shop listing for your sunglasses (or add a photo) to begin.</footer>
 <script type="module" src="js/main.js"></script>
 </body>
 </html>

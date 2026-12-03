@@ -34,7 +34,23 @@ computer, because browsers only allow camera access from `localhost`.)
 
 ## How to use
 
-1. **Scan photos**
+1. **Add glasses: from a shop listing (recommended, no photos needed)**
+   * **On a computer:** paste the link to the sunglasses' product page and press **Import**.
+     The app downloads the page and its product photos, picks the straight front view (and a
+     side view for the arms, if there is one), and reads the sizes (e.g. `52□18 145`, or
+     "Lens width 52 mm, Bridge 18 mm, Temple 145 mm"), the frame material and mirrored lenses.
+     The real frame width is measured on the photo from the listed lens width, so the try-on
+     is true to size. The download goes straight from your computer to the shop, like opening
+     the page in a browser.
+   * **On a phone:** phone browsers aren't allowed to read other shops' pages, and the app
+     doesn't use an outside server to get around that, so copy and paste instead: in the shop's page,
+     touch and hold the photo that shows the sunglasses from the front, tap **Copy**, then
+     tap **📋 Paste** in the app. Paste (or type) the sizes the same way. You can also save
+     the product photos and add them with "Or add saved product photos".
+   * Each photo shows **Front** / **Arm** buttons if you want to choose differently.
+   * Some shops block automatic downloads; if Import fails, the copy-and-paste route always works.
+   * **Try a demo listing** shows the whole flow without a shop.
+2. **Or use your own photos** (under "Or use your own photos")
    * Front photo (required): the sunglasses facing the camera, shot straight-on.
    * **Easiest and most accurate: a cut-out.** Most phones can lift an object out of a photo:
      * iPhone: open the photo in Photos, touch and hold the sunglasses, tap **Copy**,
@@ -55,9 +71,11 @@ computer, because browsers only allow camera access from `localhost`.)
      generated. The same tools work on it.
    * Check the overlay: orange = frame, blue = lenses.
    * Set the real frame width in mm (measure across the front) so the try-on is true to size.
-2. **3D model**: orbit and zoom, export as `.glb` (opens in Blender, Windows 3D Viewer and similar), or
+   * "Make left and right sides match" (on by default) mirrors the frame so both sides are identical,
+     which hides reflections and a slightly off-straight photo.
+3. **3D model**: orbit and zoom, export as `.glb` (opens in Blender, Windows 3D Viewer and similar), or
    **Save to my pairs** to keep it for comparing later.
-3. **Try on**: start your camera or open a selfie.
+4. **Try on**: start your camera or open a selfie.
    * The glasses are scaled to your real face by measuring your iris (about 11.7 mm across in nearly all adults).
    * Your tracked 3D face hides the parts of the frame and arms that would be behind your head, the
      frame casts a soft shadow on your skin, and the lighting follows your room.
@@ -80,5 +98,6 @@ Try the built-in demo photos (Load demo photos / messy-desk demo) to see it work
 * `vendor/mediapipe/tasks-vision`, `vendor/models/magic_touch.tflite`: Google MediaPipe interactive
   segmenter ("Magic Touch" model, Apache-2.0) for tap-to-select, run on the device; it is
   downloaded in the background after the first visit so it also works offline
-* `launch.py`: the local launcher for computers
+* `launch.py`: the local launcher for computers (also downloads shop listings you paste; it only
+  fetches public web addresses and only for this app)
 * `manifest.webmanifest`, `sw.js`, `icons/`: make it installable and offline-capable (run `python3 tools/make_sw.py` after changing files)

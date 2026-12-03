@@ -157,3 +157,32 @@ export function demoSide() {
   ctx.fillStyle = '#c9c4b8'; ctx.beginPath(); ctx.arc(x0 + 30, y0, 6, 0, Math.PI * 2); ctx.fill();
   return c;
 }
+
+// A pretend shop listing: the kind of gallery a product page has (front, angled, side and
+// "lifestyle" shots) plus its description with the size code.
+function productShot(draw, W, H) {
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
+  draw(ctx);
+  return c;
+}
+export function demoListing() {
+  const g = glassesLayer();
+  const front = productShot(ctx => {
+    ctx.save(); ctx.filter = 'blur(14px)'; ctx.globalAlpha = 0.18; ctx.drawImage(g, 110, 175, 1180, 470); ctx.restore();
+    ctx.drawImage(g, 100, 140);
+  }, 1400, 800);
+  const angled = productShot(ctx => { // three-quarter view: the far half foreshortened
+    ctx.drawImage(g, 0, 0, 600, 520, 160, 150, 600, 520);
+    ctx.drawImage(g, 600, 0, 600, 520, 760, 180, 330, 470);
+  }, 1400, 800);
+  const sideImg = demoSide();
+  const side = productShot(ctx => ctx.drawImage(sideImg, 100, 220), 1400, 800);
+  const lifestyle = demoFrontCluttered();
+  return {
+    title: 'Demo Tortoise Square Sunglasses',
+    images: [angled, front, lifestyle, side],
+    text: 'Tortoise square sunglasses in hand-polished acetate. Size 52□16 140. Lens width: 52 mm · Bridge: 16 mm · Temple length: 140 mm · Lens height: 36 mm. Frame material: Acetate. Lens colour: Dark blue, 100% UV400.',
+  };
+}

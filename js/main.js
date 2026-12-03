@@ -1,6 +1,7 @@
-import { imageToCanvas, extractAlpha, straighten, segmentFront, segmentSide, drawOverlay, buildModel } from './scanner.js';
+import { imageToCanvas, extractAlpha, straighten, segmentFront, segmentSide, drawOverlay, buildModel, viewScores, frameWidthFromLenses } from './scanner.js';
+import { fetchListing, downloadImage, parseMeasurements, estimateFrameWidth, MATERIAL_THICKNESS, ListingBlocked } from './listing.js';
 import { cutoutAt, selectSunglasses, preloadCutout } from './cutout.js';
-import { demoFront, demoSide, demoFrontCluttered } from './demo.js';
+import { demoFront, demoSide, demoFrontCluttered, demoListing } from './demo.js';
 import { Viewer } from './viewer.js';
 import { TryOn, modelInfo } from './tryon.js';
 import { analyseFit } from './fit.js';
@@ -101,25 +102,218 @@ $('btnDemoClutter').onclick = e => {
   setFront(demoFrontCluttered(), 'Demo (cluttered photo)');
 };
 
-// Paste a cut-out copied from the phone's Photos / Gallery app (or Ctrl+V on a computer).
+/* ---------- shop listings ---------- */
+const listing = { title: '', items: [], extras: {} };
+const nextFrame = () => new Promise(r => setTimeout(r, 0));
+async function pool(list, n, fn) {
+  const out = new Array(list.length); let k = 0;
+  await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (k < list.length) { const i = k++; out[i] = await fn(list[i], i); } }));
+  return out;
+}
+
+// Each listing photo is checked: does it show the sunglasses straight from the front, or from the side?
+async function addListingImage(img) {
+  const small = imageToCanvas(img, 560);
+  const scores = viewScores(small); // (also puts cut-outs onto a plain backdrop)
+  const t = imageToCanvas(small, 240);
+  const item = { img, scores, thumb: t.toDataURL('image/jpeg', 0.82), role: null, manual: false };
+  listing.items.push(item);
+  return item;
+}
+function renderListingImgs() {
+  const el = $('listingImgs'); el.innerHTML = '';
+  listing.items.forEach((it, k) => {
+    const d = document.createElement('div'); d.className = 'limg' + (it.role ? ' ' + it.role : '');
+    d.innerHTML = `<img alt="">${it.role ? `<span class="tag">${it.role === 'front' ? 'Front' : 'Arm'}</span>` : ''}<div class="acts"><button data-r="front" title="Use as the front view">Front</button><button data-r="side" title="Use as the side view of an arm">Arm</button><button data-r="x" title="Remove">×</button></div>`;
+    d.querySelector('img').src = it.thumb;
+    d.querySelectorAll('button').forEach(b => b.onclick = () => {
+      const r = b.dataset.r;
+      if (r === 'x') { listing.items.splice(k, 1); if (state.listingFront === it) state.listingFront = null; if (state.listingSide === it) state.listingSide = null; }
+      else { listing.items.forEach(o => { if (o.role === r) { o.role = null; o.manual = false; } }); it.role = r; it.manual = true; }
+      pickRoles();
+    });
+    el.appendChild(d);
+  });
+}
+function pickRoles() {
+  const it = listing.items;
+  let f = it.find(i => i.role === 'front' && i.manual) || null, sd = it.find(i => i.role === 'side' && i.manual) || null;
+  if (!f) {
+    const best = it.filter(i => i !== sd).sort((a, b) => b.scores.front - a.scores.front)[0];
+    if (best && (best.scores.front >= 0.08 || (it.length === 1 && best.scores.side < 0.3))) f = best;
+  }
+  if (!sd) {
+    const best = it.filter(i => i !== f).sort((a, b) => b.scores.side - a.scores.side)[0];
+    if (best && best.scores.side >= 0.3) sd = best;
+  }
+  it.forEach(i => { i.role = i === f ? 'front' : i === sd ? 'side' : null; if (!i.role) i.manual = false; });
+  renderListingImgs();
+  if (sd && sd !== state.listingSide) { state.listingSide = sd; loadPhoto('side', state.sideCanvas = imageToCanvas(sd.img, 1200)); $('dropSide').classList.add('has'); }
+  if (f && f !== state.listingFront) { state.listingFront = f; setFront(imageToCanvas(f.img, 1000), listing.title || 'Pair from a listing'); }
+  else if (sd) runSegmentation();
+  return { f, sd };
+}
+
+// sizes
+const SZ = { lensWidth: 'szLens', bridge: 'szBridge', temple: 'szTemple', lensHeight: 'szLensH', frameWidth: 'szFrame' };
+const SIZE_HINT = $('sizeInfo').innerHTML;
+function readSizes() {
+  const o = {};
+  for (const [k, id] of Object.entries(SZ)) { const v = parseFloat($(id).value); if (isFinite(v) && v > 0) o[k] = v; }
+  return o;
+}
+function sizesFromText(text, replace = true) {
+  const m = parseMeasurements(text);
+  for (const [k, id] of Object.entries(SZ)) if (m[k] != null && (replace || !$(id).value)) $(id).value = m[k];
+  listing.extras = { material: m.material, mirror: m.mirror, polarized: m.polarized, shape: m.shape, lensColour: m.lensColour, frameColour: m.frameColour };
+  state.manualWidth = false;
+  return m;
+}
+function setSlider(id, v) {
+  const el = $(id), nv = Math.min(+el.max, Math.max(+el.min, v));
+  if (Math.abs(+el.value - nv) < 1e-6) return;
+  el.value = nv; el.dispatchEvent(new Event('input'));
+}
+$('frameWidthMm').addEventListener('input', e => { if (e.isTrusted) state.manualWidth = true; });
+function applySizes() {
+  const s = readSizes(), ex = listing.extras || {}, notes = [];
+  let fw = s.frameWidth, how = 'as listed';
+  if (!fw && s.lensWidth && s.bridge) {
+    fw = frameWidthFromLenses(state.frontSeg, s.lensWidth, s.bridge);
+    how = fw ? `measured on the photo from the ${s.lensWidth} mm lenses` : 'estimated from lens + bridge';
+    if (!fw) fw = estimateFrameWidth(s);
+  }
+  if (fw && !state.manualWidth) { setSlider('frameWidthMm', fw); notes.push(`<b>Frame width ${Math.round(fw)} mm</b> (${how})`); }
+  if (s.temple) { setSlider('templeLengthMm', s.temple); notes.push(`arms ${s.temple} mm`); }
+  if (ex.material && MATERIAL_THICKNESS[ex.material]) { const [t, tt] = MATERIAL_THICKNESS[ex.material]; setSlider('thicknessMm', t); setSlider('templeThicknessMm', tt); notes.push(`${ex.material} frame`); }
+  if (ex.mirror) { setSlider('lensMirror', 0.6); notes.push('mirrored lenses'); }
+  if (ex.shape) notes.push(ex.shape + ' shape');
+  if (ex.lensColour) notes.push(`lenses: ${ex.lensColour}`);
+  $('sizeInfo').innerHTML = notes.length ? 'Using: ' + notes.join(' · ') + '.' : SIZE_HINT;
+}
+let sizeTimer = 0;
+$('listingText').addEventListener('input', () => { clearTimeout(sizeTimer); sizeTimer = setTimeout(() => { sizesFromText($('listingText').value); applySizes(); }, 250); });
+Object.values(SZ).forEach(id => $(id).addEventListener('input', () => { state.manualWidth = false; clearTimeout(sizeTimer); sizeTimer = setTimeout(applySizes, 250); }));
+
+function resetListing(title = '') {
+  listing.title = title; listing.items = []; listing.extras = {};
+  state.listingFront = state.listingSide = null;
+  Object.values(SZ).forEach(id => { $(id).value = ''; });
+  $('listingText').value = '';
+  renderListingImgs();
+}
+function importedMessage(f, sd) {
+  const s = readSizes();
+  const parts = [];
+  parts.push(f ? 'picked the front view' : 'none of the photos shows the sunglasses straight from the front: tap "Front" under the best one');
+  if (sd) parts.push('and a side view for the arms');
+  parts.push(s.lensWidth ? `sizes ${s.lensWidth}□${s.bridge ?? '?'}${s.temple ? ' ' + s.temple : ''}` : 'no sizes found: type them in below');
+  return parts.join(', ') + '.';
+}
+const PHONE_HELP = 'Your phone\'s browser isn\'t allowed to read other shops\' pages, and this app doesn\'t use an outside server to get around that. Instead: in the shop\'s page, touch and hold the photo that shows the sunglasses from the front, tap Copy, then tap 📋 Paste here. Paste or type the sizes too. (On a computer, Import works with the link.)';
+async function importListing(url) {
+  url = (url || '').trim();
+  if (!url) return status('Paste the link to the sunglasses\' page in the shop first.', true);
+  const btn = $('btnListing'); btn.disabled = true;
+  try {
+    status('Downloading the listing…');
+    const info = await fetchListing(url);
+    resetListing(info.title);
+    sizesFromText(info.text);
+    const urls = info.images.slice(0, 14);
+    if (!urls.length) throw new Error('no product photos were found on that page');
+    let done = 0;
+    const imgs = await pool(urls, 4, async u => {
+      try { return await downloadImage(u); } catch { return null; }
+      finally { status(`Checking the shop's photos… ${++done} of ${urls.length}`); }
+    });
+    for (const img of imgs) {
+      if (!img || Math.min(img.naturalWidth, img.naturalHeight) < 150) continue;
+      await addListingImage(img); await nextFrame();
+    }
+    if (!listing.items.length) throw new Error('the product photos couldn\'t be downloaded');
+    finishImport();
+  } catch (e) {
+    console.warn(e);
+    if (e instanceof ListingBlocked) status(PHONE_HELP, true);
+    else status('Couldn\'t import that listing: ' + e.message + '. You can still copy its photo and sizes and paste them here.', true);
+  } finally { btn.disabled = false; }
+}
+function finishImport() {
+  const { f, sd } = pickRoles();
+  applySizes();
+  if (f && state.frontSeg) { build(); }
+  status(`"${listing.title || 'Listing'}": ${importedMessage(f, sd)} ${f && state.model ? 'The 3D model is ready (2 · 3D model, 3 · Try on). ' : ''}Check the photo choice and the coloured overlay below.`, !f);
+}
+$('btnListing').onclick = () => importListing($('listingUrl').value);
+$('listingUrl').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); importListing($('listingUrl').value); } });
+$('btnDemoListing').onclick = async e => {
+  e.preventDefault();
+  const d = demoListing();
+  resetListing(d.title);
+  $('listingText').value = d.text; sizesFromText(d.text);
+  status('Checking the demo listing\'s photos…'); await nextFrame();
+  for (const c of d.images) { await addListingImage(c); await nextFrame(); }
+  finishImport();
+};
+
+// Photos pasted or added by hand (e.g. copied from the shop's page on a phone)
+async function addListingFiles(files) {
+  let n = 0;
+  for (const f of files) {
+    try { const img = await fileToImage(f); await addListingImage(img); n++; } catch (e) { console.warn(e); }
+    await nextFrame();
+  }
+  if (!n) return status('That picture couldn\'t be opened.', true);
+  const { f } = pickRoles();
+  applySizes();
+  const s = readSizes();
+  status(f ? `Photo added${f === listing.items[listing.items.length - 1] ? ' and used as the front view' : ''}. ${s.lensWidth ? '' : 'Now paste or type the sizes (e.g. 52□18 145) so it\'s true to size. '}Tap "Front" or "Arm" under a photo to change what it's used for.`
+           : 'Photo added. Tap "Front" under the photo that shows the sunglasses from the front.', !f);
+}
+(() => {
+  const lab = $('dropListing'), inp = $('fileListing');
+  inp.addEventListener('change', () => { const fs = [...inp.files]; inp.value = ''; if (fs.length) addListingFiles(fs); });
+  lab.addEventListener('dragover', e => { e.preventDefault(); lab.classList.add('over'); });
+  lab.addEventListener('dragleave', () => lab.classList.remove('over'));
+  lab.addEventListener('drop', e => { e.preventDefault(); lab.classList.remove('over'); const fs = [...e.dataTransfer.files].filter(f => f.type.startsWith('image/')); if (fs.length) addListingFiles(fs); });
+})();
+function handlePastedText(t) {
+  t = (t || '').trim();
+  if (!t) return status('There\'s nothing on the clipboard to paste.', true);
+  if (/^(https?:\/\/|www\.)\S+$/i.test(t)) { $('listingUrl').value = t; return importListing(t); }
+  $('listingText').value = ($('listingText').value ? $('listingText').value + '\n' : '') + t;
+  const before = JSON.stringify(readSizes());
+  sizesFromText($('listingText').value); applySizes();
+  status(JSON.stringify(readSizes()) !== before ? 'Sizes read from the pasted text.' : 'No sizes found in that text: type them into the boxes instead.', JSON.stringify(readSizes()) === before);
+}
 $('btnPaste').onclick = async () => {
   try {
-    if (!navigator.clipboard || !navigator.clipboard.read) throw new Error('this browser can\'t read pictures from the clipboard');
-    const items = await navigator.clipboard.read();
-    for (const it of items) {
-      const type = it.types.find(t => t.startsWith('image/'));
-      if (type) return openFront(await it.getType(type));
-    }
-    status('There\'s no picture on the clipboard. Copy the sunglasses in your Photos app first (touch and hold them → Copy).', true);
+    if (navigator.clipboard && navigator.clipboard.read) {
+      const items = await navigator.clipboard.read();
+      const blobs = [];
+      let text = null;
+      for (const it of items) {
+        const type = it.types.find(t => t.startsWith('image/'));
+        if (type) blobs.push(await it.getType(type));
+        else if (it.types.includes('text/plain')) text = await (await it.getType('text/plain')).text();
+      }
+      if (blobs.length) return addListingFiles(blobs);
+      if (text != null) return handlePastedText(text);
+    } else if (navigator.clipboard && navigator.clipboard.readText) return handlePastedText(await navigator.clipboard.readText());
+    status('The clipboard is empty. In the shop\'s page, touch and hold the photo (or select the sizes), tap Copy, then try again.', true);
   } catch (e) {
-    if (e.name === 'NotAllowedError') return status('Paste was blocked. Allow clipboard access, or save the cut-out and open it with "Front photo".', true);
-    status('Could not paste: ' + e.message + '. Save the cut-out and open it with "Front photo" instead.', true);
+    if (e.name === 'NotAllowedError') return status('Paste was blocked. Allow clipboard access, or save the photo and add it with "Or add saved product photos".', true);
+    status('Could not paste: ' + e.message, true);
   }
 };
 document.addEventListener('paste', e => {
-  const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/'));
-  if (!f || !$('tab-scan').classList.contains('active')) return;
-  e.preventDefault(); openFront(f);
+  if (!$('tab-scan').classList.contains('active')) return;
+  if (e.target.closest && e.target.closest('input, textarea')) return; // normal typing/pasting into a box
+  const files = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith('image/'));
+  if (files.length) { e.preventDefault(); return addListingFiles(files); }
+  const t = e.clipboardData?.getData('text/plain');
+  if (t) { e.preventDefault(); handlePastedText(t); }
 });
 
 /* ---------- segmentation ---------- */
@@ -207,6 +401,7 @@ function runSegmentation(note = null) {
   else msg += userSel ? 'Check the overlay (orange = frame, blue = lenses), touch up with 🖌 / ⌫ if needed, then build the 3D model.'
                       : 'Not quite right? Tap the sunglasses with ✨ Select. Then build the 3D model.';
   status(msg, warn);
+  if (Object.keys(readSizes()).length || Object.values(listing.extras).some(Boolean)) applySizes();
 }
 
 /* ---------- selection tools ---------- */
@@ -362,6 +557,7 @@ function params() {
     templeLengthMm: num('templeLengthMm'), templeThicknessMm: num('templeThicknessMm'),
     lensOpacity: num('lensOpacity'), lensMirror: num('lensMirror'), frameGloss: num('frameGloss'), gridRes: num('gridRes'),
     lensUsePhoto: $('lensUsePhoto').checked, lensTint: $('lensUsePhoto').checked ? null : hexToRgb($('lensTint').value),
+    symmetric: $('symmetric').checked,
   };
 }
 function setModel(g, name) {
@@ -383,7 +579,7 @@ function build() {
 }
 $('btnBuild').onclick = () => { if (build()) showTab('model'); };
 let buildTimer = 0;
-document.querySelectorAll('#tab-scan details:nth-of-type(2) input, #tab-scan details:nth-of-type(3) input').forEach(el =>
+document.querySelectorAll('#sizeShape input, #materials input').forEach(el =>
   el.addEventListener('input', () => { if (!state.model) return; clearTimeout(buildTimer); buildTimer = setTimeout(build, 300); }));
 
 /* ---------- model tab ---------- */
@@ -516,4 +712,4 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 })();
 
 // Expose for debugging / automation
-window.app = { state, sel, viewer, tryon, build, runSegmentation, showTab, setFront, setSide, setTool, aiSelect };
+window.app = { state, sel, listing, importListing, viewer, tryon, build, runSegmentation, showTab, setFront, setSide, setTool, aiSelect };

@@ -104,6 +104,25 @@ h3.sect small { font-weight: 400; font-size: 11.5px; color: var(--muted); }
 .install-bar button { padding: 6px 10px; }
 #cvFront, #cvSide { touch-action: none; }
 button.paste { width: 100%; margin: 0 0 6px; }
+.url-row { display: flex; gap: 6px; margin: 8px 0; }
+.url-row input { flex: 1; min-width: 0; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 14px; }
+.url-row button { flex: none; }
+.listing-imgs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 8px 0; }
+.listing-imgs:empty { display: none; }
+.limg { position: relative; background: #fff; border: 2px solid var(--line); border-radius: 8px; overflow: hidden; }
+.limg.front { border-color: var(--acc); } .limg.side { border-color: var(--acc2); }
+.limg img { width: 100%; aspect-ratio: 4/3; object-fit: contain; display: block; }
+.limg .tag { position: absolute; top: 3px; left: 3px; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 8px; background: var(--acc); color: #1a1006; }
+.limg.side .tag { background: var(--acc2); color: #fff; }
+.limg .acts { display: flex; border-top: 1px solid var(--line); background: var(--card); }
+.limg .acts button { flex: 1; padding: 4px 0; font-size: 11px; border: 0; border-radius: 0; background: transparent; }
+.limg .acts button + button { border-left: 1px solid var(--line); }
+.sizes textarea { width: 100%; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px; resize: vertical; }
+.size-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; margin-top: 6px; }
+.size-grid label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); }
+.size-grid label span { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+.size-grid input { width: 100%; min-width: 0; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; font-size: 14px; }
+#ownPhotos { margin-top: 4px; }
 .seltools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 6px; }
 .seltools .grow { flex: 1; }
 .seg-btns { display: flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }

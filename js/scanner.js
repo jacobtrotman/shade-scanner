@@ -672,6 +672,74 @@ export function drawOverlay(ctx, seg, isSide = false, dragBox = null) {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Listing photos: which view is it? how big is it?                    */
+/* ------------------------------------------------------------------ */
+
+/** Left-right mirror symmetry of a mask: best vertical axis near the box centre and its overlap (0..1). */
+export function symmetry(mask, w, h, box) {
+  const c0 = (box.x0 + box.x1) / 2, range = Math.max(2, Math.round((box.x1 - box.x0) * 0.05));
+  const step = Math.max(1, Math.round((box.x1 - box.x0) / 300));
+  let best = { axis: c0, iou: 0 };
+  for (let k = -range; k <= range; k += Math.max(1, Math.round(range / 12))) {
+    const ax2 = Math.round(2 * c0 + k); // x + mirrored x = ax2
+    let inter = 0, uni = 0;
+    for (let y = box.y0; y <= box.y1; y += step) for (let x = box.x0; x <= box.x1; x += step) {
+      const xm = ax2 - x; const a = mask[y * w + x], b = xm >= 0 && xm < w ? mask[y * w + xm] : 0;
+      if (a || b) { uni++; if (a && b) inter++; }
+    }
+    const iou = inter / Math.max(1, uni);
+    if (iou > best.iou) best = { axis: ax2 / 2, iou };
+  }
+  return best;
+}
+
+/**
+ * How much a product photo looks like a straight front view, and like a side view (0..1 each).
+ * Front views of sunglasses are mirror-symmetric and about 2-4x wider than tall; side views are long and thin.
+ */
+export function viewScores(canvas) {
+  const alpha = extractAlpha(canvas);
+  let front = 0, side = 0, iou = 0;
+  try {
+    const seg = segmentFront(canvas, { maskOverride: alpha });
+    iou = symmetry(seg.filled, seg.w, seg.h, seg.box).iou;
+    const ar = seg.box.w / seg.box.h;
+    const arScore = ar < 1.7 ? Math.max(0, (ar - 1.1) / 0.6) : ar > 4.2 ? Math.max(0, 1 - (ar - 4.2) / 1.5) : 1;
+    const fill = Math.min(1, seg.box.w / seg.w / 0.35 + 0.25);
+    const lensOk = countMask(seg.lens) > seg.box.w * seg.box.h * 0.08 ? 1 : 0.6;
+    const sure = alpha ? 1 : 0.55 + 0.45 * Math.min(1, (seg.confidence || 0) / 0.3);
+    const clean = 1 / (1 + 0.35 * (seg.others || []).length); // studio shots beat busy "lifestyle" photos
+    front = iou * iou * arScore * fill * lensOk * sure * clean;
+  } catch { /* nothing glasses-like */ }
+  try {
+    const sd = segmentSide(canvas, { maskOverride: alpha });
+    const ar = sd.box.w / Math.max(1, sd.box.h);
+    if (ar > 3.2) side = Math.min(1, 0.4 + (ar - 3.2) / 4) * Math.min(1, sd.box.w / sd.w / 0.45) * (1 - iou * 0.5)
+      / (1 + 0.35 * (sd.others || []).length); // one long object on its own, not a line of text or a busy scene
+  } catch { /* no arm */ }
+  return { front, side, cutout: !!alpha };
+}
+
+/**
+ * Real-world frame width from the listing's lens width (A) and bridge (DBL): outer edge of the left
+ * lens to outer edge of the right lens is 2A + DBL. Returns null if the lenses in the photo don't
+ * match the listed proportions (then the caller falls back to an estimate).
+ */
+export function frameWidthFromLenses(seg, lensWidthMm, bridgeMm) {
+  if (!seg || !lensWidthMm || !bridgeMm) return null;
+  const { comps } = labelComponents(seg.lens, seg.w, seg.h);
+  const two = comps.sort((a, b) => b.area - a.area).slice(0, 2);
+  if (two.length < 2 || two[1].area < two[0].area * 0.5) return null;
+  const [l, r] = two.sort((a, b) => a.x0 - b.x0);
+  const spanPx = r.x1 - l.x0, lensPx = (l.x1 - l.x0 + r.x1 - r.x0) / 2, gapPx = r.x0 - l.x1;
+  if (spanPx <= 0 || gapPx <= 0) return null;
+  const listed = 2 * lensWidthMm + bridgeMm;
+  const fw = seg.box.w * listed / spanPx;
+  const agree = Math.abs(gapPx / lensPx - bridgeMm / lensWidthMm) < 0.25 && fw >= listed * 0.98 && fw <= listed * 1.35;
+  return agree ? Math.round(fw) : null;
+}
+
+/* ------------------------------------------------------------------ */
 /*  Mask -> smooth scalar field -> marching-squares mesh                */
 /* ------------------------------------------------------------------ */
 
@@ -883,7 +951,7 @@ function buildTempleMesh(sideSeg, lengthMm, thicknessMm, material) {
 export const DEFAULT_PARAMS = {
   frameWidthMm: 140, thicknessMm: 4.5, wrapMm: 9, lensBulgeMm: 3,
   templeLengthMm: 145, templeThicknessMm: 3, lensOpacity: 0.85, lensTint: null,
-  lensUsePhoto: true, lensMirror: 0.0, frameGloss: 0.6, gridRes: 320,
+  lensUsePhoto: true, lensMirror: 0.0, frameGloss: 0.6, gridRes: 320, symmetric: true,
 };
 
 export function buildModel(front, side, params) {
@@ -892,11 +960,24 @@ export function buildModel(front, side, params) {
   const G = P.gridRes;
   const f = Math.max(1, box.w / G);
   const pad = Math.ceil(3 * f) + 2;
-  const crop = { x: Math.max(0, box.x0 - pad), y: Math.max(0, box.y0 - pad) };
-  crop.w = Math.min(w, box.x1 + pad + 1) - crop.x; crop.h = Math.min(h, box.y1 + pad + 1) - crop.y;
+  // Make both sides match: mirror around the frame's own axis of symmetry and average,
+  // which evens out reflections, shadows and a slightly off-straight photo.
+  const axis = P.symmetric ? symmetry(front.filled, w, h, box).axis : (box.x0 + box.x1) / 2;
+  const sx0 = P.symmetric ? Math.min(box.x0, 2 * axis - box.x1) : box.x0, sx1 = P.symmetric ? Math.max(box.x1, 2 * axis - box.x0) : box.x1;
+  const crop = { x: Math.max(0, Math.floor(sx0) - pad), y: Math.max(0, box.y0 - pad) };
+  crop.w = Math.min(w, Math.ceil(sx1) + pad + 1) - crop.x; crop.h = Math.min(h, box.y1 + pad + 1) - crop.y;
+  const mirrored = fld => {
+    if (!P.symmetric) return fld;
+    const { F, gw, gh } = fld, out = new Float32Array(F.length), ga = (axis - crop.x) / f;
+    for (let j = 1; j < gh - 1; j++) for (let i = 1; i < gw - 1; i++) {
+      const gm = 2 * ga - i;
+      out[j * gw + i] = (F[j * gw + i] + (gm < 0 || gm > gw - 1 ? 0 : sampleGrid(F, gw, gh, gm, j))) / 2;
+    }
+    return { F: out, gw, gh };
+  };
 
   const mmPerPx = P.frameWidthMm / box.w;
-  const cxPx = (box.x0 + box.x1) / 2;
+  const cxPx = axis;
   // vertical origin = lens centre height (falls back to the box centre)
   let ly = 0, ln = 0;
   for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if (lens[y * w + x]) { ly += y; ln++; }
@@ -913,7 +994,7 @@ export function buildModel(front, side, params) {
   group.name = 'Sunglasses';
 
   // --- frame front ---
-  const frameField = makeField(frame, w, h, crop, f);
+  const frameField = mirrored(makeField(frame, w, h, crop, f));
   const frameTex = paddedTexture(canvas, frame, w, crop);
   const frameGeo = toCreasedNormals(marchSheet(frameField, 0.5, map, (gx, gy, x) => bend(x) + P.thicknessMm, (gx, gy, x) => bend(x)), Math.PI / 5);
   const frameMat = new THREE.MeshPhysicalMaterial({
@@ -926,8 +1007,16 @@ export function buildModel(front, side, params) {
 
   // --- lenses (domed sheet tucked inside the frame) ---
   const lensBig = dilate(lens, w, h, Math.max(1.5, f * 1.2));
-  const lensField = makeField(lensBig, w, h, crop, f);
-  const lensDT = distanceTransform(lens, w, h);
+  const lensField = mirrored(makeField(lensBig, w, h, crop, f));
+  let lensForDome = lens;
+  if (P.symmetric) {
+    lensForDome = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) {
+      if (!lens[i]) continue; lensForDome[i] = 1;
+      const x = i % w, xm = Math.round(2 * axis - x); if (xm >= 0 && xm < w) lensForDome[i - x + xm] = 1;
+    }
+  }
+  const lensDT = distanceTransform(lensForDome, w, h);
   let dtMax = 1; for (let i = 0; i < w * h; i++) if (lensDT[i] > dtMax) dtMax = lensDT[i];
   const dome = (gx, gy) => {
     const px = Math.min(w - 1, Math.max(0, Math.round(crop.x + gx * f))), py = Math.min(h - 1, Math.max(0, Math.round(crop.y + gy * f)));
