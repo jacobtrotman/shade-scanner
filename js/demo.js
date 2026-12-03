@@ -24,16 +24,16 @@ function tortoise(ctx, W, H) {
 }
 
 // The glasses alone, on a transparent 1200x520 layer.
-function glassesLayer() {
+export function glassesLayer() {
   const W = 1200, H = 520;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const ctx = c.getContext('2d');
+  const ctx = c.getContext('2d', { willReadFrequently: true });
   const cy = 255, lw = 360, lh = 250, gap = 110;
   const L = W / 2 - gap / 2 - lw / 2, R = W / 2 + gap / 2 + lw / 2;
 
   // frame body (tortoiseshell) clipped to the outer outline
   const frameCanvas = document.createElement('canvas'); frameCanvas.width = W; frameCanvas.height = H;
-  const fc = frameCanvas.getContext('2d');
+  const fc = frameCanvas.getContext('2d', { willReadFrequently: true });
   tortoise(fc, W, H);
   ctx.save();
   const outline = new Path2D();
@@ -85,7 +85,7 @@ function glassesLayer() {
 export function demoFront() {
   const g = glassesLayer();
   const c = document.createElement('canvas'); c.width = g.width; c.height = g.height;
-  const ctx = c.getContext('2d');
+  const ctx = c.getContext('2d', { willReadFrequently: true });
   backdrop(ctx, c.width, c.height);
   ctx.drawImage(g, 0, 0);
   return c;
@@ -95,7 +95,7 @@ export function demoFront() {
 export function demoFrontCluttered() {
   const W = 1600, H = 1100;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const ctx = c.getContext('2d');
+  const ctx = c.getContext('2d', { willReadFrequently: true });
   // light wooden desk with a sheet of paper on it
   const wood = ctx.createLinearGradient(0, 0, W, H);
   wood.addColorStop(0, '#d9c3a0'); wood.addColorStop(1, '#cbb08a');
@@ -119,7 +119,7 @@ export function demoFrontCluttered() {
   const g = glassesLayer();
   const gx = 230, gy = 300, s = 0.95;
   const sh = document.createElement('canvas'); sh.width = g.width; sh.height = g.height;
-  const sc = sh.getContext('2d'); sc.drawImage(g, 0, 0); sc.globalCompositeOperation = 'source-in'; sc.fillStyle = 'rgba(60,50,40,0.35)'; sc.fillRect(0, 0, sh.width, sh.height);
+  const sc = sh.getContext('2d', { willReadFrequently: true }); sc.drawImage(g, 0, 0); sc.globalCompositeOperation = 'source-in'; sc.fillStyle = 'rgba(60,50,40,0.35)'; sc.fillRect(0, 0, sh.width, sh.height);
   ctx.save(); ctx.filter = 'blur(10px)'; ctx.drawImage(sh, gx + 14, gy + 26, g.width * s, g.height * s); ctx.restore();
   ctx.drawImage(g, gx, gy, g.width * s, g.height * s);
   // a little noise like a real camera
@@ -132,10 +132,10 @@ export function demoFrontCluttered() {
 export function demoSide() {
   const W = 1200, H = 360;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const ctx = c.getContext('2d');
+  const ctx = c.getContext('2d', { willReadFrequently: true });
   backdrop(ctx, W, H);
   const fcv = document.createElement('canvas'); fcv.width = W; fcv.height = H;
-  tortoise(fcv.getContext('2d'), W, H);
+  tortoise(fcv.getContext('2d', { willReadFrequently: true }), W, H);
   // temple arm: hinge at the left, bends down at the right (ear end)
   const path = new Path2D();
   const x0 = 90, y0 = 110, L = 1000, bendAt = 0.72 * L;

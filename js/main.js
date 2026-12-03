@@ -1,4 +1,5 @@
-import { imageToCanvas, segmentFront, segmentSide, drawOverlay, buildModel } from './scanner.js';
+import { imageToCanvas, extractAlpha, straighten, segmentFront, segmentSide, drawOverlay, buildModel } from './scanner.js';
+import { cutoutAt, selectSunglasses, preloadCutout } from './cutout.js';
 import { demoFront, demoSide, demoFrontCluttered } from './demo.js';
 import { Viewer } from './viewer.js';
 import { TryOn, modelInfo } from './tryon.js';
@@ -32,7 +33,7 @@ function fileToImage(file) {
   return new Promise((res, rej) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => res(img);
+    img.onload = () => { res(img); setTimeout(() => URL.revokeObjectURL(url), 1000); };
     img.onerror = () => rej(new Error('Could not read that image file.'));
     img.src = url;
   });
@@ -46,103 +47,309 @@ function setupDrop(labelId, inputId, onFile) {
   lab.addEventListener('drop', e => { e.preventDefault(); lab.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) onFile(f); });
 }
 
+// Each photo keeps its own selection mask once the user (or a cut-out PNG) has defined it.
+// null = let the automatic detection decide.
+const sel = {
+  front: { canvas: null, mask: null, orig: null },
+  side: { canvas: null, mask: null, orig: null },
+};
+const undoStack = [];
 const resetSelection = () => { state.seeds = [null, null]; state.roi = null; state.pick = null; };
+function snapshot(which) {
+  undoStack.push({ which, canvas: sel[which].canvas, mask: sel[which].mask, seeds: state.seeds.slice(), roi: state.roi });
+  if (undoStack.length > 30) undoStack.shift();
+  $('btnUndo').disabled = false;
+}
+function loadPhoto(which, canvas) {
+  const alpha = extractAlpha(canvas); // a cut-out PNG: its transparency is the selection
+  sel[which] = { canvas, mask: alpha, orig: { canvas, mask: alpha } };
+  for (let k = undoStack.length - 1; k >= 0; k--) if (undoStack[k].which === which) undoStack.splice(k, 1);
+  $('btnUndo').disabled = !undoStack.length;
+  return !!alpha;
+}
 function setFront(canvas, name) {
+  const cut = loadPhoto('front', canvas);
   state.frontCanvas = canvas; resetSelection();
   state.modelName = name || 'Scanned pair';
   $('dropFront').classList.add('has');
-  runSegmentation();
+  runSegmentation(cut ? 'Cut-out loaded: its transparent background was used to find the sunglasses.' : null);
   if (matchMedia('(max-width: 820px)').matches) setTimeout(() => $('wrapFront').scrollIntoView({ behavior: 'smooth', block: 'center' }), 100);
+  setTimeout(preloadCutout, 400); // get the on-device AI ready for taps
 }
-setupDrop('dropFront', 'fileFront', async f => {
-  try { const img = await fileToImage(f); setFront(imageToCanvas(img, 1000), f.name.replace(/\.[^.]+$/, '')); }
+function setSide(canvas) {
+  loadPhoto('side', canvas); state.sideCanvas = canvas;
+  $('dropSide').classList.add('has'); runSegmentation();
+}
+const nameOf = f => (f.name || 'Pasted cut-out').replace(/\.[^.]+$/, '');
+async function openFront(f) {
+  try { const img = await fileToImage(f); setFront(imageToCanvas(img, 1000), nameOf(f)); }
   catch (e) { status(e.message, true); }
-});
+}
+setupDrop('dropFront', 'fileFront', openFront);
 setupDrop('dropSide', 'fileSide', async f => {
-  try { const img = await fileToImage(f); state.sideCanvas = imageToCanvas(img, 1200); $('dropSide').classList.add('has'); runSegmentation(); }
+  try { const img = await fileToImage(f); setSide(imageToCanvas(img, 1200)); }
   catch (e) { status(e.message, true); }
 });
-$('btnClearSide').onclick = () => { state.sideCanvas = null; state.sideSeg = null; $('dropSide').classList.remove('has'); $('wrapSide').classList.remove('ready'); runSegmentation(); };
+$('btnClearSide').onclick = () => { state.sideCanvas = null; state.sideSeg = null; sel.side = { canvas: null, mask: null, orig: null }; $('dropSide').classList.remove('has'); $('wrapSide').classList.remove('ready'); runSegmentation(); };
 $('btnDemo').onclick = () => {
-  state.sideCanvas = demoSide(); $('dropSide').classList.add('has');
+  loadPhoto('side', state.sideCanvas = demoSide()); $('dropSide').classList.add('has');
   setFront(demoFront(), 'Demo tortoiseshell');
 };
 $('btnDemoClutter').onclick = e => {
   e.preventDefault();
-  state.sideCanvas = demoSide(); $('dropSide').classList.add('has');
+  loadPhoto('side', state.sideCanvas = demoSide()); $('dropSide').classList.add('has');
   setFront(demoFrontCluttered(), 'Demo (cluttered photo)');
 };
 
+// Paste a cut-out copied from the phone's Photos / Gallery app (or Ctrl+V on a computer).
+$('btnPaste').onclick = async () => {
+  try {
+    if (!navigator.clipboard || !navigator.clipboard.read) throw new Error('this browser can\'t read pictures from the clipboard');
+    const items = await navigator.clipboard.read();
+    for (const it of items) {
+      const type = it.types.find(t => t.startsWith('image/'));
+      if (type) return openFront(await it.getType(type));
+    }
+    status('There\'s no picture on the clipboard. Copy the sunglasses in your Photos app first (touch and hold them → Copy).', true);
+  } catch (e) {
+    if (e.name === 'NotAllowedError') return status('Paste was blocked. Allow clipboard access, or save the cut-out and open it with "Front photo".', true);
+    status('Could not paste: ' + e.message + '. Save the cut-out and open it with "Front photo" instead.', true);
+  }
+};
+document.addEventListener('paste', e => {
+  const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/'));
+  if (!f || !$('tab-scan').classList.contains('active')) return;
+  e.preventDefault(); openFront(f);
+});
+
 /* ---------- segmentation ---------- */
 let segTimer = 0;
-function scheduleSeg() { clearTimeout(segTimer); segTimer = setTimeout(runSegmentation, 200); }
+function scheduleSeg() { clearTimeout(segTimer); segTimer = setTimeout(() => runSegmentation(), 200); }
 ['bgTol', 'lensTol', 'rimPct'].forEach(id => $(id).addEventListener('input', scheduleSeg));
-['lensMode', 'hinge', 'removeShadows'].forEach(id => $(id).addEventListener('change', runSegmentation));
-$('resetSeeds').onclick = e => { e.preventDefault(); resetSelection(); runSegmentation(); };
+['lensMode', 'hinge', 'removeShadows'].forEach(id => $(id).addEventListener('change', () => runSegmentation()));
+function resetAll() {
+  for (const which of ['front', 'side']) {
+    const o = sel[which].orig; if (!o) continue;
+    snapshot(which);
+    sel[which].canvas = o.canvas; sel[which].mask = o.mask;
+    if (which === 'side') state.sideCanvas = o.canvas; else state.frontCanvas = o.canvas;
+  }
+  resetSelection(); runSegmentation('Selection reset to the automatic result.');
+}
+$('resetSeeds').onclick = e => { e.preventDefault(); resetAll(); };
+$('btnResetSel').onclick = resetAll;
+$('btnUndo').onclick = () => {
+  const u = undoStack.pop(); $('btnUndo').disabled = !undoStack.length;
+  if (!u) return;
+  sel[u.which].canvas = u.canvas; sel[u.which].mask = u.mask;
+  if (u.which === 'side') state.sideCanvas = u.canvas; else state.frontCanvas = u.canvas;
+  state.seeds = u.seeds; state.roi = u.roi;
+  runSegmentation('Undone.');
+};
 
 const frontCtx = $('cvFront').getContext('2d', { willReadFrequently: true });
-function runSegmentation() {
+const sideCtx = $('cvSide').getContext('2d', { willReadFrequently: true });
+function drawPlain(ctx, canvas) { // photo only, so it can be tapped even when nothing was found
+  ctx.canvas.width = canvas.width; ctx.canvas.height = canvas.height; ctx.drawImage(canvas, 0, 0);
+}
+function runSegmentation(note = null) {
   if (!state.frontCanvas) return;
   const t0 = performance.now();
+  let frontErr = null, sideErr = null;
+  const userSel = !!sel.front.mask;
+  if (userSel) { // level the glasses if they were photographed at an angle
+    const r = straighten(sel.front.canvas, sel.front.mask);
+    if (r) {
+      sel.front.canvas = state.frontCanvas = r.canvas; sel.front.mask = r.mask;
+      state.roi = null; state.seeds = [null, null];
+      note = (note ? note + ' ' : '') + `Photo turned ${Math.abs(Math.round(r.angle * 180 / Math.PI))}° so the sunglasses are level.`;
+    }
+  }
   try {
     state.frontSeg = segmentFront(state.frontCanvas, {
       bgTol: num('bgTol'), lensTol: num('lensTol'), lensMode: $('lensMode').value, rimPct: num('rimPct'),
       seeds: state.seeds, roi: state.roi, pick: state.pick, removeShadows: $('removeShadows').checked,
+      maskOverride: sel.front.mask,
     });
     drawOverlay(frontCtx, state.frontSeg);
-    $('wrapFront').classList.add('ready');
     const s = state.frontSeg;
     const ignored = s.others.length ? ` · ${s.others.length} other object${s.others.length > 1 ? 's' : ''} ignored` : '';
-    $('infoFront').textContent = `Sunglasses found: ${s.box.w}×${s.box.h}px${ignored} · lens method: ${s.modes.join(' / ')}`;
-    if (state.sideCanvas) {
-      state.sideSeg = segmentSide(state.sideCanvas, { bgTol: num('bgTol'), hinge: $('hinge').value, removeShadows: $('removeShadows').checked });
-      drawOverlay($('cvSide').getContext('2d', { willReadFrequently: true }), state.sideSeg, true);
-      $('wrapSide').classList.add('ready');
-    }
-    $('btnBuild').disabled = false;
-    const warn = s.confidence < 0.08 ? ' The highlighted object doesn\'t look much like sunglasses: drag a box around the glasses, or click the right object.' : '';
-    status(`Scan analysed in ${Math.round(performance.now() - t0)} ms. Check the coloured overlay, then build the 3D model.${warn}`, !!warn);
+    $('infoFront').textContent = `${userSel ? 'Your selection' : 'Found automatically'}: ${s.box.w}×${s.box.h}px${ignored} · lens method: ${s.modes.join(' / ')}`;
   } catch (e) {
-    console.error(e); status(e.message, true); $('btnBuild').disabled = !state.frontSeg;
+    console.warn(e); frontErr = e; state.frontSeg = null;
+    drawPlain(frontCtx, state.frontCanvas);
+    $('infoFront').textContent = 'Nothing selected yet.';
   }
+  $('wrapFront').classList.add('ready');
+  if (state.sideCanvas) {
+    try {
+      state.sideSeg = segmentSide(state.sideCanvas, { bgTol: num('bgTol'), hinge: $('hinge').value, removeShadows: $('removeShadows').checked, maskOverride: sel.side.mask });
+      if (state.sideSeg.canvas !== state.sideCanvas) { // the photo was straightened: keep working on the straight version
+        state.sideCanvas = sel.side.canvas = state.sideSeg.canvas;
+        if (sel.side.mask) sel.side.mask = state.sideSeg.fg;
+      }
+      drawOverlay(sideCtx, state.sideSeg, true);
+    } catch (e) {
+      console.warn(e); sideErr = e; state.sideSeg = null; drawPlain(sideCtx, state.sideCanvas);
+    }
+    $('wrapSide').classList.add('ready');
+  }
+  $('btnBuild').disabled = !state.frontSeg;
+  if (frontErr) {
+    setTool('ai');
+    return status(userSel ? frontErr.message : 'Couldn\'t pick out the sunglasses automatically. Tap on them with ✨ Select and the on-device AI will outline them.', true);
+  }
+  const s = state.frontSeg;
+  let msg = note ? note + ' ' : `Scan analysed in ${Math.round(performance.now() - t0)} ms. `;
+  let warn = false;
+  if (!userSel && s.confidence < 0.08) { msg += 'Not sure that\'s the sunglasses: tap on them with ✨ Select.'; warn = true; }
+  else if (sideErr) { msg += 'Couldn\'t find the arm in the side photo: tap on it with ✨ Select.'; warn = true; }
+  else msg += userSel ? 'Check the overlay (orange = frame, blue = lenses), touch up with 🖌 / ⌫ if needed, then build the 3D model.'
+                      : 'Not quite right? Tap the sunglasses with ✨ Select. Then build the 3D model.';
+  status(msg, warn);
 }
 
-// Front scan interactions: drag = selection box · click a lens = move marker · click another object = use it
-(() => {
-  const cv = $('cvFront'); let start = null, cur = null;
+/* ---------- selection tools ---------- */
+let tool = 'ai';
+const TOOL_HINT = {
+  ai: 'Tap the sunglasses to select them with the on-device AI. Tap again on any part it missed. Drag a box to keep only what\'s inside it.',
+  paint: 'Paint over parts of the sunglasses that were missed (they turn orange/blue when you lift your finger).',
+  erase: 'Rub out anything that isn\'t part of the sunglasses.',
+  lens: 'Tap the middle of each lens if a lens was found in the wrong place.',
+};
+function setTool(t) {
+  tool = t;
+  document.querySelectorAll('#selTools [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+  $('brushCtl').hidden = !(t === 'paint' || t === 'erase');
+  $('toolHint').textContent = TOOL_HINT[t];
+}
+document.querySelectorAll('#selTools [data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
+
+// the mask a touch-up starts from: the user's selection, else what was found automatically
+function currentMask(which) {
+  if (sel[which].mask) return sel[which].mask.slice();
+  const seg = which === 'front' ? state.frontSeg : state.sideSeg;
+  const c = sel[which].canvas;
+  if (seg && seg.w === c.width && seg.h === c.height) return (which === 'front' ? seg.filled : seg.fg).slice();
+  return new Uint8Array(c.width * c.height);
+}
+function brushRadius(c) { return Math.max(2, num('brushSize') / 100 * Math.max(c.width, c.height) / 2); }
+function strokeMask(c, pts, r) {
+  const t = document.createElement('canvas'); t.width = c.width; t.height = c.height;
+  const g = t.getContext('2d', { willReadFrequently: true });
+  g.strokeStyle = g.fillStyle = '#fff'; g.lineWidth = r * 2; g.lineCap = g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); for (const p of pts) g.lineTo(p[0], p[1]);
+  if (pts.length === 1) { g.arc(pts[0][0], pts[0][1], r, 0, Math.PI * 2); g.fill(); } else g.stroke();
+  const d = g.getImageData(0, 0, t.width, t.height).data;
+  const m = new Uint8Array(t.width * t.height);
+  for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 127 ? 1 : 0;
+  return m;
+}
+
+let aiBusy = false, aiLoaded = false;
+async function aiSelect(which, x, y) {
+  if (aiBusy) return;
+  aiBusy = true;
+  const busy = $(which === 'front' ? 'busyFront' : 'busySide');
+  busy.querySelector('span').textContent = aiLoaded ? 'Selecting…' : 'Loading the on-device AI (first time only)…';
+  busy.hidden = false;
+  await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+  try {
+    const c = sel[which].canvas;
+    const roi = which === 'front' && state.roi && x >= state.roi.x0 && x <= state.roi.x1 && y >= state.roi.y0 && y <= state.roi.y1 ? state.roi : null;
+    const prev = sel[which].mask;
+    const m = which === 'front' && !prev ? await selectSunglasses(c, x, y, roi) : await cutoutAt(c, x, y, roi);
+    aiLoaded = true;
+    let n = 0; for (let i = 0; i < m.length; i++) n += m[i];
+    if (n < 30) { status('The AI couldn\'t outline anything there. Tap right on the frame or a lens, or use 🖌 Paint.', true); return; }
+    snapshot(which);
+    if (prev && prev.length === m.length) for (let i = 0; i < m.length; i++) m[i] |= prev[i]; // add to the selection
+    sel[which].mask = m;
+    if (which === 'front') state.seeds = [null, null];
+    runSegmentation(prev ? 'Added to the selection.' : 'Selected with the on-device AI.');
+  } catch (e) {
+    console.error(e);
+    status('The on-device AI could not run here (' + e.message + '). Use 🖌 Paint to mark the sunglasses instead.', true);
+  } finally { aiBusy = false; busy.hidden = true; }
+}
+
+function attachTools(cv, which) {
+  const ctx = which === 'front' ? frontCtx : sideCtx;
+  let start = null, pts = null, moved = false;
   const toImg = e => { const r = cv.getBoundingClientRect(); return [Math.round((e.clientX - r.left) / r.width * cv.width), Math.round((e.clientY - r.top) / r.height * cv.height)]; };
   const boxOf = (a, b) => ({ x0: Math.max(0, Math.min(a[0], b[0])), y0: Math.max(0, Math.min(a[1], b[1])), x1: Math.min(cv.width - 1, Math.max(a[0], b[0])), y1: Math.min(cv.height - 1, Math.max(a[1], b[1])) });
-  cv.addEventListener('pointerdown', e => { if (!state.frontSeg) return; start = toImg(e); cur = start; cv.setPointerCapture(e.pointerId); });
-  cv.addEventListener('pointermove', e => {
-    if (!start) return; cur = toImg(e);
-    if (Math.hypot(cur[0] - start[0], cur[1] - start[1]) > 8) drawOverlay(frontCtx, state.frontSeg, false, boxOf(start, cur));
+  const seg = () => (which === 'front' ? state.frontSeg : state.sideSeg);
+  const redraw = (box = null) => { const s = seg(); if (s) drawOverlay(ctx, s, which === 'side', box); else drawPlain(ctx, sel[which].canvas); };
+  const brushing = () => tool === 'paint' || tool === 'erase';
+  cv.addEventListener('pointerdown', e => {
+    if (!sel[which].canvas || aiBusy) return;
+    start = toImg(e); moved = false; cv.setPointerCapture(e.pointerId);
+    if (brushing()) { pts = [start]; drawStroke(); }
   });
+  const drawStroke = () => {
+    redraw();
+    ctx.save(); ctx.globalAlpha = 0.6; ctx.strokeStyle = ctx.fillStyle = tool === 'paint' ? '#ff8a2a' : '#ff3b3b';
+    ctx.lineWidth = brushRadius(cv) * 2; ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (const p of pts) ctx.lineTo(p[0], p[1]);
+    if (pts.length === 1) { ctx.arc(pts[0][0], pts[0][1], brushRadius(cv), 0, Math.PI * 2); ctx.fill(); } else ctx.stroke();
+    ctx.restore();
+  };
+  cv.addEventListener('pointermove', e => {
+    if (!start) return; const cur = toImg(e);
+    if (Math.hypot(cur[0] - start[0], cur[1] - start[1]) > 8) moved = true;
+    if (pts) { pts.push(cur); drawStroke(); }
+    else if (moved && tool === 'ai' && which === 'front') redraw(boxOf(start, cur));
+  });
+  cv.addEventListener('pointercancel', () => { start = null; pts = null; redraw(); });
   cv.addEventListener('pointerup', e => {
-    if (!start) return; const end = toImg(e); const a = start; start = null;
-    const s = state.frontSeg;
-    if (Math.hypot(end[0] - a[0], end[1] - a[1]) > 8) { // selection box
-      const b = boxOf(a, end);
-      if (b.x1 - b.x0 > 30 && b.y1 - b.y0 > 15) { state.roi = b; state.pick = null; state.seeds = [null, null]; runSegmentation(); }
-      else drawOverlay(frontCtx, s);
+    if (!start) return; const end = toImg(e), a = start; start = null;
+    if (pts) { // apply a paint / erase stroke
+      const stroke = strokeMask(cv, pts, brushRadius(cv)); pts = null;
+      const m = currentMask(which);
+      const v = tool === 'paint' ? 1 : 0;
+      for (let i = 0; i < m.length; i++) if (stroke[i]) m[i] = v;
+      snapshot(which); sel[which].mask = m;
+      return runSegmentation(tool === 'paint' ? 'Painted.' : 'Erased.');
+    }
+    if (tool === 'ai') {
+      if (moved && which === 'front') { // box: look only inside it
+        const b = boxOf(a, end);
+        if (b.x1 - b.x0 < 30 || b.y1 - b.y0 < 15) return redraw();
+        snapshot(which);
+        state.roi = b; state.pick = null; state.seeds = [null, null];
+        if (sel.front.mask) { // keep only the selected parts inside the box
+          const m = sel.front.mask.slice(), w = cv.width;
+          for (let i = 0; i < m.length; i++) { const x = i % w, y = (i / w) | 0; if (x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) m[i] = 0; }
+          sel.front.mask = m;
+        }
+        return runSegmentation('Looking only inside the box. Tap the sunglasses to select them with the AI.');
+      }
+      if (!moved) aiSelect(which, end[0], end[1]);
       return;
     }
-    const [x, y] = end, i = y * s.w + x;
-    if (s.filled[i]) { // on the glasses: move the nearest lens marker
+    if (tool === 'lens') {
+      const s = seg();
+      if (which !== 'front' || !s) return status('Lens markers go on the front photo, on the selected sunglasses.', true);
+      const [x, y] = end, i = y * s.w + x;
+      if (!s.filled[i]) return status('Tap inside a lens of the selected sunglasses.', true);
+      snapshot('front');
       const side = x < (s.box.x0 + s.box.x1) / 2 ? 0 : 1;
       state.seeds = state.seeds.slice(); state.seeds[side] = [x, y];
       if (!state.seeds[1 - side]) state.seeds[1 - side] = s.seeds[1 - side];
-      runSegmentation();
-    } else if (s.lab[i] || s.others.some(o => x >= o.x0 && x <= o.x1 && y >= o.y0 && y <= o.y1)) { // another object: use that one
-      const o = s.others.find(o => x >= o.x0 && x <= o.x1 && y >= o.y0 && y <= o.y1);
-      let p = [x, y];
-      if (!s.lab[i] && o) { // clicked inside its box but not on it: use a pixel of that object
-        p = null;
-        outer: for (let yy = o.y0; yy <= o.y1; yy++) for (let xx = o.x0; xx <= o.x1; xx++) if (s.lab[yy * s.w + xx] === o.id) { p = [xx, yy]; break outer; }
-      }
-      if (p) { state.pick = p; state.seeds = [null, null]; runSegmentation(); }
+      runSegmentation('Lens marker moved.');
     }
   });
-})();
+}
+attachTools($('cvFront'), 'front');
+attachTools($('cvSide'), 'side');
+
+// Make offline use complete: fetch the AI files into the offline cache in the background.
+window.addEventListener('load', () => setTimeout(async () => {
+  if (!('caches' in window) || !navigator.serviceWorker?.controller) return;
+  for (const u of ['vendor/mediapipe/tasks-vision/wasm/vision_wasm_internal.js', 'vendor/mediapipe/tasks-vision/wasm/vision_wasm_internal.wasm', 'vendor/models/magic_touch.tflite']) {
+    try { if (!(await caches.match(u, { ignoreSearch: true }))) await fetch(u); } catch (e) { /* offline: try again next time */ }
+  }
+}, 4000));
 
 /* ---------- build model ---------- */
 const viewer = new Viewer($('viewer'));
@@ -309,4 +516,4 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 })();
 
 // Expose for debugging / automation
-window.app = { state, viewer, tryon, build, runSegmentation, showTab };
+window.app = { state, sel, viewer, tryon, build, runSegmentation, showTab, setFront, setSide, setTool, aiSelect };

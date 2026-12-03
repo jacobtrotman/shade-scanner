@@ -10,13 +10,15 @@ for dp, dn, fn in os.walk(ROOT):
     dn[:] = [d for d in dn if not d.startswith('.') and d != 'tools']
     for f in sorted(fn):
         rel = os.path.relpath(os.path.join(dp, f), ROOT).replace(os.sep, '/')
-        if rel.endswith(SKIP_EXT) or rel == 'sw.js' or f.startswith('.'):
+        if rel.endswith(SKIP_EXT) or rel == 'sw.js' or f.startswith(('.', '_')) or f == 'package.json':
             continue
         with open(os.path.join(dp, f), 'rb') as fh:
             h.update(rel.encode()); h.update(fh.read())
-        # the non-SIMD face-tracking runtime is only for old devices: cached on first use instead
-        if 'face_mesh_solution_wasm_bin' not in rel:
-            files.append('./' + rel)
+        # Not installed up front, cached on first use instead: the non-SIMD face-tracking runtime
+        # (old devices only) and the tap-to-select AI (about 21 MB; the app fetches it in the background).
+        if 'face_mesh_solution_wasm_bin' in rel or rel.startswith(('vendor/mediapipe/tasks-vision/wasm/', 'vendor/models/')):
+            continue
+        files.append('./' + rel)
 files.sort()
 version = 'shade-scanner-' + h.hexdigest()[:10]
 

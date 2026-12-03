@@ -41,8 +41,10 @@
       <label class="drop" id="dropFront">
         <input type="file" accept="image/*" id="fileFront">
         <b>Front photo</b> <span>(required)</span><br>
-        <small>Tap to take or choose a photo: glasses facing the camera, lying flat on a plain background.</small>
+        <small>Tap to take or choose a photo: glasses facing the camera. A cut-out PNG with a transparent background works perfectly.</small>
       </label>
+      <button id="btnPaste" class="paste">📋 Paste cut-out</button>
+      <p class="hint" id="pasteHint">Best result: lift the sunglasses out of a photo with your phone, then paste them here. <b>iPhone:</b> in Photos, touch and hold the sunglasses, tap <b>Copy</b>. <b>Samsung:</b> in Gallery, touch and hold them, tap <b>Copy</b>. On a computer press <b>Ctrl/⌘+V</b>.</p>
       <label class="drop" id="dropSide">
         <input type="file" accept="image/*" id="fileSide">
         <b>Side photo of one arm</b> <span>(optional)</span><br>
@@ -69,7 +71,7 @@
         <div class="ctl"><label>Rim width, % of frame <output></output></label><input type="range" id="rimPct" min="1.5" max="12" step="0.5" value="4.5"></div>
         <div class="ctl"><label>Side photo: hinge end</label>
           <select id="hinge"><option value="auto">Auto</option><option value="left">Left</option><option value="right">Right</option></select></div>
-        <p class="hint">In the front scan: <b>drag a box</b> around the sunglasses if other things get picked up, <b>tap an outlined object</b> to use it instead, or <b>tap a lens</b> to move its marker. <a href="#" id="resetSeeds">Reset</a></p>
+        <p class="hint">Use the tools above the scan to fix the selection: <b>✨ Select</b> and tap the sunglasses, <b>🖌 Paint</b> / <b>⌫ Erase</b> to touch up, <b>◎ Lenses</b> to mark each lens. <a href="#" id="resetSeeds">Reset</a></p>
       </details>
 
       <details open>
@@ -98,17 +100,32 @@
     <div class="workspace">
       <div class="card">
         <div class="card-h"><h4>Front scan</h4><span class="legend"><i class="lf"></i>frame <i class="ll"></i>lens</span></div>
-        <div class="canvas-wrap" id="wrapFront"><canvas id="cvFront"></canvas><div class="empty">Add a front photo, or load the demo.</div></div>
+        <div class="seltools" id="selTools">
+          <div class="seg-btns" role="group" aria-label="Selection tool">
+            <button data-tool="ai" class="on" title="Tap the sunglasses: the on-device AI outlines them. Tap again to add missed parts.">✨ Select</button>
+            <button data-tool="paint" title="Paint over parts of the sunglasses that were missed">🖌 Paint</button>
+            <button data-tool="erase" title="Rub out things that aren't part of the sunglasses">⌫ Erase</button>
+            <button data-tool="lens" title="Tap the middle of each lens">◎ Lenses</button>
+          </div>
+          <label class="brush" id="brushCtl" hidden>Brush <input type="range" id="brushSize" min="0.5" max="8" step="0.25" value="2.5"></label>
+          <span class="grow"></span>
+          <button id="btnUndo" title="Undo the last change" disabled>↶ Undo</button>
+          <button id="btnResetSel" class="ghost" title="Go back to the automatic selection">Reset</button>
+        </div>
+        <p class="hint tool-hint" id="toolHint">Tap the sunglasses to select them with the on-device AI. Tap again on any part it missed. Drag a box to look only inside it.</p>
+        <div class="canvas-wrap" id="wrapFront"><canvas id="cvFront"></canvas><div class="empty">Add a front photo, or load the demo.</div><div class="busy" id="busyFront" hidden><span></span></div></div>
         <div class="info" id="infoFront"></div>
       </div>
       <div class="card">
         <div class="card-h"><h4>Side scan (arm)</h4><span class="legend"><i class="lf"></i>arm <i class="lh"></i>hinge end</span></div>
-        <div class="canvas-wrap small" id="wrapSide"><canvas id="cvSide"></canvas><div class="empty">Optional</div></div>
+        <div class="canvas-wrap small" id="wrapSide"><canvas id="cvSide"></canvas><div class="empty">Optional</div><div class="busy" id="busySide" hidden><span></span></div></div>
+        <div class="info">The same tools work here: ✨ tap the arm, or paint / erase.</div>
       </div>
       <div class="card tips">
         <h4>Tips for a good scan</h4>
         <ul>
-          <li>Put the glasses on a plain white or light-grey sheet of paper, lenses facing the camera.</li>
+          <li>Easiest: use your phone's "lift subject" (touch and hold the sunglasses in the photo → Copy) and paste the cut-out here.</li>
+          <li>Otherwise put the glasses on a plain white or light-grey sheet of paper, lenses facing the camera, and tap them with ✨ Select.</li>
           <li>Shoot straight on from about 40–60 cm away, with even light and no hard shadows.</li>
           <li>Fill most of the frame with the glasses, keeping a little background around them.</li>
           <li>Measure the frame width across the front (it's often printed inside an arm, e.g. 52□18 140 = 140 mm arm length).</li>
@@ -167,7 +184,7 @@
 
         <h3 class="sect">My pairs <small>wearing: <span id="currentPair">–</span></small></h3>
         <div id="pairs" class="pairs"></div>
-        <p class="hint">All tracking runs locally on your computer. Nothing is uploaded.</p>
+        <p class="hint">All tracking and photo analysis runs locally on your device. Nothing is uploaded.</p>
       </aside>
     </div>
   </section>

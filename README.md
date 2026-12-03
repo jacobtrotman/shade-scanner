@@ -2,7 +2,8 @@
 
 Runs entirely on your own device. No accounts, no APIs, no internet needed after the
 first load: photo analysis, 3D model building and face tracking all happen locally.
-Your camera feed and photos never leave your phone or computer.
+Your camera feed and photos never leave your phone or computer, including the AI
+that outlines the sunglasses when you tap them.
 
 ## On your phone (iPhone or Android)
 
@@ -34,12 +35,25 @@ computer, because browsers only allow camera access from `localhost`.)
 ## How to use
 
 1. **Scan photos**
-   * Front photo (required): the sunglasses lying flat, lenses facing the camera,
-     shot straight-on. A plain light background works best, but the app also finds
-     the glasses among other objects (phone, keys, a sheet of paper on a desk…).
-   * Side photo (optional): one arm unfolded, from the side. Without it a matching arm is generated.
-   * Check the overlay: orange = frame, blue = lenses. If it picked the wrong thing,
-     **drag a box** around the sunglasses or **click the right object**. Click a lens to move its marker.
+   * Front photo (required): the sunglasses facing the camera, shot straight-on.
+   * **Easiest and most accurate: a cut-out.** Most phones can lift an object out of a photo:
+     * iPhone: open the photo in Photos, touch and hold the sunglasses, tap **Copy**,
+       then tap **📋 Paste cut-out** in the app.
+     * Samsung Galaxy: open the photo in Gallery, touch and hold the sunglasses, tap **Copy**,
+       then **📋 Paste cut-out**.
+     * Any PNG with a transparent background also works (open it as the front photo),
+       and on a computer you can paste with Ctrl/⌘+V.
+   * With a normal photo, the app finds the sunglasses automatically. If it picked the
+     wrong thing, use the tools above the scan:
+     * **✨ Select**: tap the sunglasses and an on-device AI outlines them. Tap again on any
+       part it missed. Drag a box to keep only what's inside it.
+     * **🖌 Paint / ⌫ Erase**: touch up the outline with your finger or mouse.
+     * **◎ Lenses**: tap the middle of each lens if a lens was found in the wrong place.
+     * **↶ Undo** and **Reset**.
+   * Glasses photographed at an angle are turned level automatically.
+   * Side photo (optional): one arm unfolded, from the side. Without it a matching arm is
+     generated. The same tools work on it.
+   * Check the overlay: orange = frame, blue = lenses.
    * Set the real frame width in mm (measure across the front) so the try-on is true to size.
 2. **3D model**: orbit and zoom, export as `.glb` (opens in Blender, Windows 3D Viewer and similar), or
    **Save to my pairs** to keep it for comparing later.
@@ -63,5 +77,8 @@ Try the built-in demo photos (Load demo photos / messy-desk demo) to see it work
 * `index.html`, `style.css`, `js/`: the app (scanner, 3D builder, try-on, fit analysis)
 * `vendor/three`: three.js 3D engine (MIT licence)
 * `vendor/mediapipe/face_mesh`: Google MediaPipe Face Mesh model + WebAssembly runtime (Apache-2.0), bundled for offline use
+* `vendor/mediapipe/tasks-vision`, `vendor/models/magic_touch.tflite`: Google MediaPipe interactive
+  segmenter ("Magic Touch" model, Apache-2.0) for tap-to-select, run on the device; it is
+  downloaded in the background after the first visit so it also works offline
 * `launch.py`: the local launcher for computers
 * `manifest.webmanifest`, `sw.js`, `icons/`: make it installable and offline-capable (run `python3 tools/make_sw.py` after changing files)

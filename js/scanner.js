@@ -7,6 +7,29 @@ import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 /*  Image helpers                                                      */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Cut-out PNGs (e.g. iPhone "lift subject", Samsung/Pixel object copy, or any background remover):
+ * if the image has a transparent background, use its alpha channel as the outline and put the
+ * object on a neutral backdrop. Returns the mask, or null for a normal photo.
+ */
+export function extractAlpha(canvas) {
+  const w = canvas.width, h = canvas.height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const img = ctx.getImageData(0, 0, w, h); const p = img.data;
+  let clear = 0, solid = 0;
+  for (let i = 3; i < p.length; i += 4) { if (p[i] < 128) clear++; else if (p[i] > 200) solid++; }
+  const n = w * h;
+  if (clear < n * 0.03 || solid < n * 0.01) return null;
+  const m = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = p[i * 4 + 3] / 255; m[i] = a >= 0.5 ? 1 : 0;
+    for (let k = 0; k < 3; k++) p[i * 4 + k] = p[i * 4 + k] * a + 236 * (1 - a);
+    p[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return m;
+}
+
 export function imageToCanvas(img, maxDim = 1000) {
   const iw = img.naturalWidth || img.videoWidth || img.width;
   const ih = img.naturalHeight || img.videoHeight || img.height;
@@ -24,7 +47,7 @@ export function imageToCanvas(img, maxDim = 1000) {
 /* ------------------------------------------------------------------ */
 
 // Chamfer distance transform: distance (px) from each "on" pixel to the nearest "off" pixel.
-function distanceTransform(m, w, h) {
+export function distanceTransform(m, w, h) {
   const INF = 1e9, D1 = 1, D2 = Math.SQRT2;
   const d = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) d[i] = m[i] ? INF : 0;
@@ -245,6 +268,15 @@ function glassesShapeScore(inMask, w, h, box) {
   return sAspect * sym * sym * sBridge * sFill;
 }
 
+// Everything in the mask is the sunglasses (user-confirmed selection).
+function selectAll(filledAll, w, h) {
+  const { lab, comps } = labelComponents(filledAll, w, h);
+  if (!comps.length) return null;
+  const ids = new Set(comps.map(c => c.id));
+  const box = { x0: Math.min(...comps.map(c => c.x0)), y0: Math.min(...comps.map(c => c.y0)), x1: Math.max(...comps.map(c => c.x1)), y1: Math.max(...comps.map(c => c.y1)) };
+  return { lab, comps, chosen: { ids, box, score: 1, shape: 1 }, others: [] };
+}
+
 function selectGlasses(filledAll, w, h, pick) {
   const { lab, comps } = labelComponents(filledAll, w, h);
   if (!comps.length) return null;
@@ -289,15 +321,23 @@ function selectGlasses(filledAll, w, h, pick) {
 /* ------------------------------------------------------------------ */
 
 export function segmentFront(canvas, opts = {}) {
-  const o = Object.assign({ bgTol: 45, lensTol: 70, lensMode: 'auto', rimPct: 4.5, seeds: null, roi: null, pick: null, removeShadows: true }, opts);
+  const o = Object.assign({ bgTol: 45, lensTol: 70, lensMode: 'auto', rimPct: 4.5, seeds: null, roi: null, pick: null, removeShadows: true, maskOverride: null }, opts);
   const w = canvas.width, h = canvas.height;
   const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
 
+  let extraBg = [], best = null;
+  if (o.maskOverride) {
+    // The outline came from the AI cut-out, a transparent PNG and/or the brush: use it as-is.
+    const fgA = keepComponents(o.maskOverride, w, h, c => c.area >= Math.max(30, w * h * 0.0005));
+    const filledA = fillHoles(closeM(fgA, w, h, 1), w, h);
+    const selA = selectAll(filledA, w, h);
+    if (!selA) throw new Error('Nothing is selected yet: tap on the sunglasses to select them.');
+    best = { sel: selA, fgAll: fgA, bg: [235, 235, 235] };
+  }
   // Try a few background hypotheses. If a huge region is found (e.g. a sheet of paper or a
   // placemat the glasses lie on), its colour is added to the background and we look again
   // inside it. The hypothesis whose best object looks most like sunglasses wins.
-  let extraBg = [], best = null;
-  for (let round = 0; round < 3; round++) {
+  for (let round = 0; round < 3 && !o.maskOverride; round++) {
     const { fg: rawFg, bg } = backgroundMask(d, w, h, o.bgTol, o.roi, o.removeShadows, extraBg);
     const fgA = cleanForeground(rawFg, w, h);
     const filledA = fillHoles(fgA, w, h);
@@ -351,12 +391,14 @@ export function segmentFront(canvas, opts = {}) {
   const sideArea = [0, 0];
   for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if (filled[y * w + x]) sideArea[x < cx ? 0 : 1]++;
 
-  // Learn the frame's colours from pixels close to the outer silhouette edge (always frame).
+  // Learn the frame's colours from pixels close to the outer silhouette edge. Only the upper part:
+  // half-rimless sunglasses have no frame under the lenses, so there the edge is lens.
   const frameSamples = [];
   {
     const lo = 2, hi = Math.max(3, rimPx * 0.5);
     const cand = [];
-    for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) {
+    const yTop = box.y0 + Math.round(box.h * 0.55);
+    for (let y = box.y0; y <= yTop; y++) for (let x = box.x0; x <= box.x1; x++) {
       const i = y * w + x; const v = dtF[i]; if (v >= lo && v <= hi && fg[i]) cand.push(i);
     }
     const step = Math.max(1, Math.floor(cand.length / 4000));
@@ -364,14 +406,32 @@ export function segmentFront(canvas, opts = {}) {
   }
   const frameCenters = kmeans(frameSamples, 5, 10);
   const dist2 = (p, c) => { const a = d[p] - c[0], b = d[p + 1] - c[1], e = d[p + 2] - c[2]; return a * a + b * b + e * e; };
+  const cdist2 = (u, v) => (u[0] - v[0]) ** 2 + (u[1] - v[1]) ** 2 + (u[2] - v[2]) ** 2;
 
-  const regionGrow = (seed) => {
+  // Colours well inside each half that don't match the frame: most likely the lens (this catches
+  // lenses that are darker at the bottom or have reflections, which the seed patch alone misses).
+  const interiorLens = [0, 1].map(s => {
+    const px = [];
+    const step = Math.max(1, Math.floor(sideArea[s] / 6000));
+    let k = 0;
+    for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) {
+      if ((x < cx ? 0 : 1) !== s) continue;
+      const i = y * w + x; if (!fg[i] || dtF[i] < rimPx * 1.2) continue;
+      if (k++ % step === 0) px.push([d[i * 4], d[i * 4 + 1], d[i * 4 + 2]]);
+    }
+    if (px.length < 50) return [];
+    const { centers, counts } = kmeansCounts(px, 4, 8);
+    const tot = counts.reduce((a, b) => a + b, 0);
+    return centers.filter((c, j) => counts[j] > tot * 0.08 && frameCenters.every(f => cdist2(c, f) > 45 * 45));
+  });
+
+  const regionGrow = (seed, s) => {
     const [sx, sy] = seed; const lensSamples = [];
     for (let yy = sy - 6; yy <= sy + 6; yy++) for (let xx = sx - 6; xx <= sx + 6; xx++) {
       if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
       const p = (yy * w + xx) * 4; lensSamples.push([d[p], d[p + 1], d[p + 2]]);
     }
-    const lensCenters = kmeans(lensSamples, 2, 6);
+    const lensCenters = kmeans(lensSamples, 2, 6).concat(interiorLens[s] || []);
     const t2 = o.lensTol * o.lensTol;
     const lensLike = j => {
       if (!filled[j] || dtF[j] < 1.5) return false;
@@ -420,11 +480,11 @@ export function segmentFront(canvas, opts = {}) {
     const plausible = mm => { const a = countMask(mm); return a > sideArea[s] * 0.15 && a < sideArea[s] * 0.88; };
     if (mode === 'auto') {
       if (holes[si]) { const c = componentAt(holes, w, h, seed[0], seed[1]); if (plausible(c)) { m = c; mode = 'clear'; } }
-      if (!m) { const c = regionGrow(seed); if (plausible(c)) { m = c; mode = 'color'; } }
+      if (!m) { const c = regionGrow(seed, s); if (plausible(c)) { m = c; mode = 'color'; } }
       if (!m) { m = inset(seed); mode = 'inset'; }
     } else if (mode === 'clear') {
       m = holes[si] ? componentAt(holes, w, h, seed[0], seed[1]) : inset(seed);
-    } else if (mode === 'color') m = regionGrow(seed);
+    } else if (mode === 'color') m = regionGrow(seed, s);
     else m = inset(seed);
     modesUsed.push(mode);
     for (let i = 0; i < w * h; i++) if (m[i]) lens[i] = 1;
@@ -472,6 +532,45 @@ function pickArm(fgAll, w, h) {
   return { mask: m, angle: best.pca.angle, others: comps.filter(c => c !== best.c && c.area >= w * h * 0.001) };
 }
 
+function maskToCanvas(m, w, h) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d'); const img = ctx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) { const v = m[i] ? 255 : 0; img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = v; img.data[i * 4 + 3] = 255; }
+  ctx.putImageData(img, 0, 0); return c;
+}
+function canvasToMask(c) {
+  const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
+  const m = new Uint8Array(c.width * c.height);
+  for (let i = 0; i < m.length; i++) m[i] = d[i * 4] > 127 ? 1 : 0;
+  return m;
+}
+
+/**
+ * If the selected sunglasses lie at an angle, rotate the photo (and the selection) so they are
+ * level, as the 3D builder expects. Returns null when they are already level.
+ */
+export function straighten(canvas, mask) {
+  const w = canvas.width, h = canvas.height;
+  let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (mask[y * w + x]) { n++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; }
+  if (n < 200) return null;
+  const mx = sx / n, my = sy / n;
+  const a = sxx / n - mx * mx, b = sxy / n - mx * my, c = syy / n - my * my;
+  const t = Math.sqrt(((a - c) / 2) ** 2 + b * b);
+  const l1 = (a + c) / 2 + t, l2 = Math.max(1e-6, (a + c) / 2 - t);
+  const angle = 0.5 * Math.atan2(2 * b, a - c);
+  if (Math.abs(angle) < 0.07 || Math.sqrt(l1 / l2) < 1.5) return null;
+  // fill the new corners with the photo's border colour
+  const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+  const fill = [0, 0, 0]; let k = 0;
+  const add = i => { fill[0] += d[i * 4]; fill[1] += d[i * 4 + 1]; fill[2] += d[i * 4 + 2]; k++; };
+  for (let x = 0; x < w; x += 4) { add(x); add((h - 1) * w + x); }
+  for (let y = 0; y < h; y += 4) { add(y * w); add(y * w + w - 1); }
+  const c2 = rotateCanvas(canvas, -angle, fill.map(v => v / k));
+  const m2 = canvasToMask(rotateCanvas(maskToCanvas(mask, w, h), -angle, [0, 0, 0]));
+  return { canvas: c2, mask: m2, angle };
+}
+
 function rotateCanvas(src, angle, fill) {
   const cs = Math.abs(Math.cos(angle)), sn = Math.abs(Math.sin(angle));
   const c = document.createElement('canvas');
@@ -483,18 +582,22 @@ function rotateCanvas(src, angle, fill) {
 }
 
 export function segmentSide(canvas, opts = {}) {
-  const o = Object.assign({ bgTol: 45, hinge: 'auto', removeShadows: true }, opts);
+  const o = Object.assign({ bgTol: 45, hinge: 'auto', removeShadows: true, maskOverride: null }, opts);
   let c = canvas, w = c.width, h = c.height;
   let d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
-  let bgm = backgroundMask(d, w, h, o.bgTol, null, o.removeShadows);
-  let arm = pickArm(cleanForeground(bgm.fg, w, h), w, h);
-  if (!arm) throw new Error('Could not find the temple arm in the side photo.');
+  let bgm = o.maskOverride ? { fg: o.maskOverride, bg: [235, 235, 235] } : backgroundMask(d, w, h, o.bgTol, null, o.removeShadows);
+  let arm = pickArm(o.maskOverride ? keepComponents(bgm.fg, w, h, cc => cc.area >= 30) : cleanForeground(bgm.fg, w, h), w, h);
+  if (!arm) throw new Error(o.maskOverride ? 'Nothing selected in the side photo: tap on the arm.' : 'Could not find the temple arm in the side photo.');
   if (Math.abs(arm.angle) > 0.05) { // photographed at an angle: straighten so the arm runs left-right
-    c = rotateCanvas(c, -arm.angle, bgm.bg); w = c.width; h = c.height;
+    const mc = maskToCanvas(arm.mask, w, h);
+    c = rotateCanvas(c, -arm.angle, bgm.bg);
+    const rm = rotateCanvas(mc, -arm.angle, [0, 0, 0]);
+    w = c.width; h = c.height;
     d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
-    bgm = backgroundMask(d, w, h, o.bgTol, null, o.removeShadows);
-    arm = pickArm(cleanForeground(bgm.fg, w, h), w, h);
-    if (!arm) throw new Error('Could not find the temple arm in the side photo.');
+    const rotated = canvasToMask(rm);
+    bgm = o.maskOverride ? { fg: rotated, bg: bgm.bg } : backgroundMask(d, w, h, o.bgTol, null, o.removeShadows);
+    const again = pickArm(o.maskOverride ? keepComponents(bgm.fg, w, h, cc => cc.area >= 30) : cleanForeground(bgm.fg, w, h), w, h);
+    arm = again || { mask: rotated, angle: 0, others: [] };
   }
   const fg = arm.mask;
   const box = bboxOf(fg, w, h);
