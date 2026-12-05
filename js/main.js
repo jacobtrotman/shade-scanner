@@ -5,6 +5,8 @@ import { demoListing } from './demo.js';
 import { Viewer } from './viewer.js';
 import { TryOn, modelInfo } from './tryon.js';
 import { analyseFit } from './fit.js';
+import { Learner, VARIANTS, variantById, describe } from './learn.js';
+import { snapshot } from './snapshot.js';
 
 const $ = id => document.getElementById(id);
 const isPhone = matchMedia('(max-width: 860px), (pointer: coarse)').matches;
@@ -14,7 +16,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const state = {
   title: '', photos: [], front: null, side: null, frontSeg: null, sideSeg: null,
   sizes: {}, extras: {}, listed: { width: 140, arm: 145 }, width: 140, arm: 145, model: null,
+  variant: 'standard', feat: null, rated: null,
 };
+const learner = new Learner();
+learner.loadBuiltIn();
 class UserError extends Error {}
 
 /* ---------- toast messages ---------- */
@@ -135,7 +140,12 @@ $('filePhotos').addEventListener('change', async e => {
 function readSizes(text) {
   const m = parseMeasurements(text);
   state.sizes = { lensWidth: m.lensWidth, bridge: m.bridge, temple: m.temple, lensHeight: m.lensHeight, frameWidth: m.frameWidth };
-  state.extras = { material: m.material, mirror: m.mirror, shape: m.shape };
+  const t = String(text || '');
+  state.extras = {
+    material: m.material, mirror: m.mirror, shape: m.shape, frameColour: m.frameColour || '',
+    clearHint: /clear|transparent|crystal|translucent/i.test(m.frameColour || '') || /\b(clear|transparent|crystal)\s+(acetate|frame|plastic)/i.test(t),
+    style: /rimless|frameless/i.test(t) ? 'rimless' : /half[- ]?rim|semi[- ]?rimless/i.test(t) ? 'half-rim' : '',
+  };
 }
 
 async function pool(list, n, fn) {
@@ -180,12 +190,25 @@ function failed(e) {
   else showError('Something went wrong: ' + e.message, true);
 }
 
-function segmentPhoto(photo) {
+function segmentPhoto(photo, variant = 'standard') {
   let canvas = imageToCanvas(photo.img, 1000);
   let alpha = extractAlpha(canvas); // product photos with a transparent background
   if (alpha) { const r = straighten(canvas, alpha); if (r) { canvas = r.canvas; alpha = r.mask; } }
-  return segmentFront(canvas, { maskOverride: alpha });
+  const hints = {};
+  if (state.extras.clearHint) hints.clearFrame = true;
+  if (state.extras.style === 'rimless') hints.rim = 3;
+  return segmentFront(canvas, { maskOverride: alpha, ...hints, ...variantById(variant).opts });
 }
+// Scan the front photo the standard way, then the way that worked best for similar photos rated before.
+function scanFront(photo) {
+  const seg = segmentPhoto(photo);
+  const feat = describe(seg, state.extras);
+  const pick = learner.choose(feat);
+  let out = { seg, variant: 'standard', feat };
+  if (pick.id !== 'standard') { try { out = { seg: segmentPhoto(photo, pick.id), variant: pick.id, feat }; } catch { /* keep the standard scan */ } }
+  return out;
+}
+function useScan(photo, r) { state.front = photo; state.frontSeg = r.seg; state.variant = r.variant; state.feat = r.feat; state.rated = null; }
 function segmentArm(photo) {
   const c = imageToCanvas(photo.img, 1200);
   return segmentSide(c, { maskOverride: extractAlpha(c) });
@@ -195,10 +218,10 @@ async function finish() {
   check('measure', 'now'); await nextFrame();
   // the clearest straight-on photo becomes the front; a long side-on shot (if any) shapes the arms
   const byFront = state.photos.slice().sort((a, b) => b.scores.front - a.scores.front);
-  state.front = null; state.frontSeg = null;
+  state.front = null; state.frontSeg = null; state.variant = 'standard';
   for (const p of byFront.slice(0, 3)) {
     if (p.scores.front < 0.05 && state.photos.length > 1) break;
-    try { state.frontSeg = segmentPhoto(p); state.front = p; break; } catch { /* try the next photo */ }
+    try { useScan(p, scanFront(p)); break; } catch { /* try the next photo */ }
   }
   if (!state.front) throw new UserError('None of the photos shows the sunglasses straight from the front, so we can\'t build them. Try another shop\'s listing for the same pair.');
   const sideCand = state.photos.filter(p => p !== state.front).sort((a, b) => b.scores.side - a.scores.side)[0];
@@ -238,12 +261,7 @@ function build() {
   state.model = g;
   if (viewer) viewer.setModel(g);
   if (tryon) tryon.setModel(g);
-  // free the previous version (sliders rebuild the model often)
-  old?.traverse(o => {
-    if (!o.isMesh) return;
-    o.geometry.dispose();
-    for (const m of [].concat(o.material)) { m.map?.dispose(); m.dispose(); }
-  });
+  disposeModel(old); // free the previous version (sliders rebuild the model often)
 }
 function showPair() {
   $('pairTitle').textContent = state.title || 'Your sunglasses';
@@ -261,6 +279,78 @@ function showPair() {
     th.appendChild(b);
   });
   $('otherPhoto').hidden = state.photos.length < 2;
+  showRating();
+}
+
+/* ---------- "does it look right?" → the scanner learns ---------- */
+let altJob = 0;
+function showRating() {
+  altJob++;
+  $('alts').hidden = true; $('altGrid').innerHTML = '';
+  const r = state.rated;
+  $('rate').classList.toggle('done', !!r);
+  $('btnGood').disabled = $('btnBad').disabled = !!r;
+  $('btnGood').classList.toggle('on', r === 'good'); $('btnBad').classList.toggle('on', r === 'bad');
+  $('rateQ').textContent = r ? 'Thanks, noted.' : 'Does the 3D pair look right?';
+  const v = variantById(state.variant);
+  $('learnNote').hidden = state.variant === 'standard';
+  $('learnNote').textContent = `Scanned for “${v.label.toLowerCase()}”, from your earlier ratings of similar photos.`;
+}
+$('btnGood').onclick = () => {
+  if (!state.feat || state.rated) return;
+  learner.add(state.feat, [state.variant], [], { src: 'app' });
+  state.rated = 'good'; showRating();
+};
+$('btnBad').onclick = async () => {
+  if (!state.feat || state.rated) return;
+  const job = ++altJob, photo = state.front, from = state.variant, base = state.frontSeg;
+  $('btnBad').classList.add('on'); $('btnGood').disabled = $('btnBad').disabled = true;
+  $('alts').hidden = false; const grid = $('altGrid'); grid.innerHTML = '';
+  const shown = [];
+  const slots = VARIANTS.filter(v => v.id !== from).map(v => {
+    const b = document.createElement('button'); b.className = 'alt wait'; b.innerHTML = `<span>${v.label}</span>`;
+    grid.appendChild(b); return { v, b };
+  });
+  for (const { v, b } of slots) {
+    await nextFrame(); if (job !== altJob) return;
+    let seg = null;
+    try { seg = segmentPhoto(photo, v.id); } catch { /* this way finds nothing */ }
+    if (!seg || sameScan(seg, base) || shown.some(x => sameScan(seg, x.seg))) { b.remove(); continue; }
+    let g = null;
+    try { g = buildModel(seg, state.sideSeg, { ...params(), gridRes: 150 }); b.querySelector('span').insertAdjacentHTML('beforebegin', `<img alt="" src="${snapshot(g, { width: 320, height: 180 })}">`); }
+    catch { b.remove(); continue; } finally { disposeModel(g); }
+    b.classList.remove('wait'); shown.push({ v, seg });
+    b.onclick = () => {
+      learner.add(state.feat, [v.id], [from], { src: 'app' });
+      state.frontSeg = seg; state.variant = v.id; state.rated = 'bad';
+      build(); showRating();
+      toast('Thanks! Similar photos will be scanned this way from now on.');
+    };
+  }
+  if (job !== altJob) return;
+  if (!shown.length) { grid.innerHTML = '<p class="muted" style="grid-column:1/-1;font-size:13.5px">There\'s no other way to read this photo. Try a different photo below, or another shop\'s listing.</p>'; }
+};
+$('btnNone').onclick = () => {
+  if (!state.feat) return;
+  const tried = [...$('altGrid').querySelectorAll('.alt:not(.wait)')].length ? VARIANTS.map(v => v.id) : [state.variant];
+  learner.add(state.feat, [], tried, { src: 'app' });
+  state.rated = 'bad'; showRating();
+  if (state.photos.length > 1) $('otherPhoto').open = true;
+  toast('Thanks. Try a different photo below, or the same pair on another shop\'s site.');
+};
+// Two scans that came out (almost) the same: no point showing both.
+function sameScan(a, b) {
+  if (!a || !b || a.w !== b.w || a.h !== b.h) return false;
+  let diff = 0, n = 0;
+  for (let i = 0; i < a.filled.length; i += 7) { if (a.filled[i] || b.filled[i]) { n++; if (a.filled[i] !== b.filled[i] || a.lens[i] !== b.lens[i]) diff++; } }
+  return n > 0 && diff / n < 0.02;
+}
+function disposeModel(g) {
+  g?.traverse(o => {
+    if (!o.isMesh) return;
+    o.geometry.dispose();
+    for (const m of [].concat(o.material)) { m.map?.dispose(); m.dispose(); }
+  });
 }
 function setSliders() {
   $('adjWidth').value = state.width; $('adjArm').value = state.arm;
@@ -274,8 +364,7 @@ $('btnResetSize').onclick = () => { state.width = state.listed.width; state.arm 
 $('btnToTry').onclick = () => go('try');
 function useAsFront(p) {
   try {
-    const seg = segmentPhoto(p);
-    state.front = p; state.frontSeg = seg;
+    useScan(p, scanFront(p));
     measure(); build(); showPair();
     toast('Rebuilt from that photo.');
   } catch { toast('We couldn\'t find the sunglasses in that photo.', true); }
@@ -358,4 +447,4 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   if (link) { $('listingUrl').value = link; importLink(link); }
 })();
 
-window.app = { state, go, importLink, get viewer() { return viewer; }, get tryon() { return tryon; } };
+window.app = { state, go, importLink, learner, get viewer() { return viewer; }, get tryon() { return tryon; } };

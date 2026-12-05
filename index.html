@@ -94,6 +94,19 @@
         <img id="pairThumb" alt="">
         <div><h2 id="pairTitle">Your sunglasses</h2><p id="pairSizes" class="muted"></p></div>
       </div>
+      <div class="rate" id="rate">
+        <span id="rateQ">Does the 3D pair look right?</span>
+        <div class="rate-btns">
+          <button class="rate-btn" id="btnGood" title="Looks right" aria-label="Looks right">👍</button>
+          <button class="rate-btn" id="btnBad" title="Doesn't look right" aria-label="Doesn't look right">👎</button>
+        </div>
+      </div>
+      <div class="alts" id="alts" hidden>
+        <p class="alts-q"><b>Which looks closest?</b> <span class="muted">Your pick teaches the scanner.</span></p>
+        <div class="alt-grid" id="altGrid"></div>
+        <button class="link-btn" id="btnNone">None of these</button>
+      </div>
+      <p class="muted learn-note" id="learnNote" hidden></p>
       <div class="slider">
         <label for="adjWidth">Width <output id="outWidth"></output></label>
         <input type="range" id="adjWidth" min="105" max="180" step="1" value="140">
@@ -107,7 +120,7 @@
       <button class="link-btn" id="btnResetSize">Reset to the listing's size</button>
       <button class="primary big" id="btnToTry">Try them on <span>→</span></button>
       <details class="other-photo" id="otherPhoto">
-        <summary>Doesn't look right? Pick another photo</summary>
+        <summary>Use a different photo</summary>
         <div class="thumbs" id="thumbs"></div>
       </details>
     </div>

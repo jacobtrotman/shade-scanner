@@ -68,6 +68,14 @@ self.addEventListener('fetch', e => {
   const req = e.request, url = new URL(req.url);
   // other sites, and listing downloads through the computer launcher, always go to the network
   if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.endsWith('/fetch')) return;
+  // the shared learning file can be replaced on its own (e.g. uploaded on GitHub): newest copy first
+  if (url.pathname.endsWith('/learned.json')) {
+    e.respondWith(fetch(req).then(res => {
+      if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
+      return res;
+    }).catch(() => caches.match(req, { ignoreSearch: true })));
+    return;
+  }
   e.respondWith(caches.match(req, { ignoreSearch: true }).then(hit => hit || fetch(req).then(res => {
     if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
     return res;

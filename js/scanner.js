@@ -21,12 +21,18 @@ export function extractAlpha(canvas) {
   const n = w * h;
   if (clear < n * 0.03 || solid < n * 0.01) return null;
   const m = new Uint8Array(n);
+  let part = 0, all = 0;
+  const av = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
-    const a = p[i * 4 + 3] / 255; m[i] = a >= 0.5 ? 1 : 0;
+    // clear plastic is only partly opaque in a cut-out, so keep faint pixels too
+    const a = p[i * 4 + 3] / 255; m[i] = a >= 0.2 ? 1 : 0;
+    if (a >= 0.2) { all++; if (a < 0.85) part++; }
+    av[i] = p[i * 4 + 3];
     for (let k = 0; k < 3; k++) p[i * 4 + k] = p[i * 4 + k] * a + 236 * (1 - a);
     p[i * 4 + 3] = 255;
   }
   ctx.putImageData(img, 0, 0);
+  m.alpha = av; m.translucent = all ? part / all : 0; // how see-through it is
   return m;
 }
 
@@ -47,34 +53,35 @@ export function imageToCanvas(img, maxDim = 1000) {
 /* ------------------------------------------------------------------ */
 
 // Chamfer distance transform: distance (px) from each "on" pixel to the nearest "off" pixel.
-export function distanceTransform(m, w, h) {
-  const INF = 1e9, D1 = 1, D2 = Math.SQRT2;
+export function distanceTransform(m, w, h, edgeOff = true) {
+  // edgeOff: whether the area outside the image counts as "off" (true for erosion, false for dilation)
+  const INF = 1e9, D1 = 1, D2 = Math.SQRT2, E1 = edgeOff ? D1 : INF, E2 = edgeOff ? D2 : INF;
   const d = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) d[i] = m[i] ? INF : 0;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = y * w + x; if (!d[i]) continue;
     let v = d[i];
-    v = Math.min(v, x > 0 ? d[i - 1] + D1 : D1);
-    v = Math.min(v, y > 0 ? d[i - w] + D1 : D1);
-    v = Math.min(v, x > 0 && y > 0 ? d[i - w - 1] + D2 : D2);
-    v = Math.min(v, x < w - 1 && y > 0 ? d[i - w + 1] + D2 : D2);
+    v = Math.min(v, x > 0 ? d[i - 1] + D1 : E1);
+    v = Math.min(v, y > 0 ? d[i - w] + D1 : E1);
+    v = Math.min(v, x > 0 && y > 0 ? d[i - w - 1] + D2 : E2);
+    v = Math.min(v, x < w - 1 && y > 0 ? d[i - w + 1] + D2 : E2);
     d[i] = v;
   }
   for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
     const i = y * w + x; if (!d[i]) continue;
     let v = d[i];
-    v = Math.min(v, x < w - 1 ? d[i + 1] + D1 : D1);
-    v = Math.min(v, y < h - 1 ? d[i + w] + D1 : D1);
-    v = Math.min(v, x < w - 1 && y < h - 1 ? d[i + w + 1] + D2 : D2);
-    v = Math.min(v, x > 0 && y < h - 1 ? d[i + w - 1] + D2 : D2);
+    v = Math.min(v, x < w - 1 ? d[i + 1] + D1 : E1);
+    v = Math.min(v, y < h - 1 ? d[i + w] + D1 : E1);
+    v = Math.min(v, x < w - 1 && y < h - 1 ? d[i + w + 1] + D2 : E2);
+    v = Math.min(v, x > 0 && y < h - 1 ? d[i + w - 1] + D2 : E2);
     d[i] = v;
   }
   return d;
 }
 const notMask = m => { const o = new Uint8Array(m.length); for (let i = 0; i < m.length; i++) o[i] = m[i] ? 0 : 1; return o; };
 function erode(m, w, h, r) { if (r <= 0) return m.slice(); const d = distanceTransform(m, w, h); const o = new Uint8Array(m.length); for (let i = 0; i < m.length; i++) o[i] = d[i] > r ? 1 : 0; return o; }
-function dilate(m, w, h, r) { if (r <= 0) return m.slice(); const d = distanceTransform(notMask(m), w, h); const o = new Uint8Array(m.length); for (let i = 0; i < m.length; i++) o[i] = (m[i] || d[i] <= r) ? 1 : 0; return o; }
-const openM = (m, w, h, r) => dilate(erode(m, w, h, r), w, h, r);
+function dilate(m, w, h, r) { if (r <= 0) return m.slice(); const d = distanceTransform(notMask(m), w, h, false); const o = new Uint8Array(m.length); for (let i = 0; i < m.length; i++) o[i] = (m[i] || d[i] <= r) ? 1 : 0; return o; }
+const openM = (m, w, h, r) => { const o = dilate(erode(m, w, h, r), w, h, r); for (let i = 0; i < o.length; i++) o[i] &= m[i]; return o; };
 const closeM = (m, w, h, r) => erode(dilate(m, w, h, r), w, h, r);
 
 function fillHoles(m, w, h) {
@@ -210,7 +217,7 @@ function backgroundModel(d, w, h, roi) {
 
 function backgroundMask(d, w, h, tol, roi, removeShadows, extraBg = []) {
   const bgs = backgroundModel(d, w, h, roi).concat(extraBg);
-  const fg = new Uint8Array(w * h);
+  const fg = new Uint8Array(w * h), shadow = new Uint8Array(w * h);
   const t2 = tol * tol;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = y * w + x, p = i * 4;
@@ -222,18 +229,56 @@ function backgroundMask(d, w, h, tol, roi, removeShadows, extraBg = []) {
     if (removeShadows) {
       // A cast shadow is a darker version of the background with the same hue.
       const lum = r + g + b + 1, blum = bc[0] + bc[1] + bc[2] + 1, ratio = lum / blum;
-      if (ratio > 0.4 && ratio < 0.97) {
+      if (ratio > 0.62 && ratio < 0.97) {
         const cd = Math.abs(r / lum - bc[0] / blum) + Math.abs(g / lum - bc[1] / blum) + Math.abs(b / lum - bc[2] / blum);
-        if (cd < 0.05) continue;
+        if (cd < 0.05) { shadow[i] = 1; continue; }
       }
     }
     fg[i] = 1;
   }
-  return { fg, bg: bgs[0] };
+  return { fg, bg: bgs[0], bgs, shadow };
 }
 
-function cleanForeground(fg, w, h) {
-  let m = openM(fg, w, h, 1);
+// Grey lenses and grey metal look like shadow by colour alone. A shadow fades out softly, though,
+// while a lens or a frame has a crisp outline. Split the shadow-coloured areas along crisp
+// outlines, then put back the pieces that are closed in by the object or by crisp outlines.
+// A soft drop shadow (under the bridge, below a lens) stays out.
+function restoreSharpShadows(fg, shadow, G, thr, w, h) {
+  const soft = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) soft[i] = shadow[i] && G[i] < thr ? 1 : 0;
+  const { lab, comps } = labelComponents(soft, w, h);
+  if (!comps.length) return;
+  const N = comps.length + 1;
+  const per = new Uint32Array(N), open = new Uint32Array(N), nf = new Uint32Array(N), gsum = new Float32Array(N);
+  // The object's own crisp edge says nothing about a shadow lying against it.
+  const near = dilate(fg, w, h, 4);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x, id = lab[i]; if (!id) continue;
+    let rim = false, plain = false, g = G[i];
+    for (const j of [i - 1, i + 1, i - w, i + w]) {
+      if (lab[j] !== id) rim = true;
+      if (!fg[j] && !shadow[j]) plain = true;
+      if (G[j] > g) g = G[j];
+    }
+    if (rim) per[id]++;
+    if (plain) { open[id]++; if (!near[i]) { nf[id]++; gsum[id] += g; } }
+  }
+  const back = new Uint8Array(N);
+  comps.forEach(c => {
+    if (c.area < 30) return;
+    const closedIn = open[c.id] < per[c.id] * 0.15;
+    const crisp = nf[c.id] >= 12 && gsum[c.id] / nf[c.id] > thr;
+    if (closedIn || crisp) back[c.id] = 1;
+  });
+  const kept = new Uint8Array(w * h); let any = false;
+  for (let i = 0; i < w * h; i++) if (back[lab[i]]) { kept[i] = 1; any = true; }
+  if (!any) return;
+  const grown = dilate(kept, w, h, 3);
+  for (let i = 0; i < w * h; i++) if (kept[i] || (grown[i] && shadow[i])) fg[i] = 1;
+}
+
+function cleanForeground(fg, w, h, openR = 1) {
+  let m = openM(fg, w, h, openR);
   const minArea = Math.max(40, w * h * 0.0004);
   m = keepComponents(m, w, h, c => c.area >= minArea);
   return closeM(m, w, h, 2);
@@ -312,8 +357,23 @@ function selectGlasses(filledAll, w, h, pick) {
     const id = lab[pick[1] * w + pick[0]];
     if (id) chosen = cands.find(c => c.ids.has(id)) || { ids: new Set([id]), box: comps[id - 1], score: 0 };
   }
+  if (!pick) chosen = withParts(chosen, comps, w, h);
   const others = big.filter(c => !chosen.ids.has(c.id)).map(c => ({ x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1, id: c.id }));
   return { lab, comps, chosen, others };
+}
+
+// A pair is one object. Smaller pieces that sit inside its outline (a bridge bar drawn apart
+// from the rims, hinges, nose pads) belong to it, not to the background.
+function withParts(chosen, comps, w, h) {
+  const b = chosen.box, bw = b.x1 - b.x0 + 1, bh = b.y1 - b.y0 + 1;
+  let area = 0; for (const id of chosen.ids) area += comps[id - 1].area;
+  const X0 = b.x0 - bw * 0.03, X1 = b.x1 + bw * 0.03, Y0 = b.y0 - bh * 0.12, Y1 = b.y1 + bh * 0.05;
+  const add = comps.filter(c => !chosen.ids.has(c.id) && c.area >= Math.max(40, w * h * 0.0004) && c.area < area * 0.2 &&
+    c.x0 >= X0 && c.x1 <= X1 && c.y0 >= Y0 && c.y1 <= Y1);
+  if (!add.length) return chosen;
+  const ids = new Set([...chosen.ids, ...add.map(c => c.id)]);
+  const box = { x0: Math.min(b.x0, ...add.map(c => c.x0)), y0: Math.min(b.y0, ...add.map(c => c.y0)), x1: Math.max(b.x1, ...add.map(c => c.x1)), y1: Math.max(b.y1, ...add.map(c => c.y1)) };
+  return { ...chosen, ids, box };
 }
 
 /* ------------------------------------------------------------------ */
@@ -321,11 +381,13 @@ function selectGlasses(filledAll, w, h, pick) {
 /* ------------------------------------------------------------------ */
 
 export function segmentFront(canvas, opts = {}) {
-  const o = Object.assign({ bgTol: 45, lensTol: 70, lensMode: 'auto', rimPct: 4.5, seeds: null, roi: null, pick: null, removeShadows: true, maskOverride: null }, opts);
+  const o = Object.assign({ bgTol: 45, rimPct: 4.5, seeds: null, roi: null, pick: null, removeShadows: true, maskOverride: null, edges: true, rim: null, tight: false }, opts);
   const w = canvas.width, h = canvas.height;
   const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
 
   let extraBg = [], best = null;
+  let G = null, edgeThr = 0;
+  const edges = () => { if (!G) { G = edgeStrength(d, w, h); edgeThr = Math.max(o.edgeMin ?? 6, borderLevel(G, w, h) * 4); } return G; };
   if (o.maskOverride) {
     // The outline came from the AI cut-out, a transparent PNG and/or the brush: use it as-is.
     const fgA = keepComponents(o.maskOverride, w, h, c => c.area >= Math.max(30, w * h * 0.0005));
@@ -338,12 +400,13 @@ export function segmentFront(canvas, opts = {}) {
   // placemat the glasses lie on), its colour is added to the background and we look again
   // inside it. The hypothesis whose best object looks most like sunglasses wins.
   for (let round = 0; round < 3 && !o.maskOverride; round++) {
-    const { fg: rawFg, bg } = backgroundMask(d, w, h, o.bgTol, o.roi, o.removeShadows, extraBg);
-    const fgA = cleanForeground(rawFg, w, h);
+    const { fg: rawFg, bg, bgs: bgList, shadow } = backgroundMask(d, w, h, o.bgTol, o.roi, o.removeShadows, extraBg);
+    if (o.removeShadows && o.restoreShadows !== false) restoreSharpShadows(rawFg, shadow, edges(), edgeThr * 1.5, w, h);
+    const fgA = cleanForeground(rawFg, w, h, o.tight ? 2.5 : 1);
     const filledA = fillHoles(fgA, w, h);
     const selA = selectGlasses(filledA, w, h, o.pick);
     if (!selA) break;
-    if (!best || selA.chosen.score > best.sel.chosen.score * 1.05) best = { sel: selA, fgAll: fgA, bg };
+    if (!best || selA.chosen.score > best.sel.chosen.score * 1.05) best = { sel: selA, fgAll: fgA, bg, bgs: bgList };
     const huge = selA.comps.filter(c => c.area > w * h * 0.12);
     if (!huge.length) break;
     const added = [];
@@ -364,141 +427,343 @@ export function segmentFront(canvas, opts = {}) {
   }
   const sel = best && best.sel, fgAll = best && best.fgAll, bg = best && best.bg;
   if (!sel) throw new Error('Could not find the sunglasses in the front photo. Use a plain, evenly-lit background, adjust "Background tolerance", or drag a box around the glasses.');
-  const filled = new Uint8Array(w * h), fg = new Uint8Array(w * h);
+  let filled = new Uint8Array(w * h), fg = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) if (sel.chosen.ids.has(sel.lab[i])) { filled[i] = 1; fg[i] = fgAll[i]; }
-  const box = bboxOf(filled, w, h);
+  let box = bboxOf(filled, w, h);
   if (!box || box.w < 30 || box.h < 10) throw new Error('Could not find the sunglasses in the front photo. Use a plain, evenly-lit background, adjust "Background tolerance", or drag a box around the glasses.');
+  const bgs = best.bgs || [bg];
+  const bgDist = i => { let b = Infinity; const p = i * 4; for (const c of bgs) { const e = (d[p] - c[0]) ** 2 + (d[p + 1] - c[1]) ** 2 + (d[p + 2] - c[2]) ** 2; if (e < b) b = e; } return Math.sqrt(b); };
+
+  // Faint parts (clear plastic, thin wire, white-on-white): their outline shows up as edges even
+  // when their colour matches the background. Close the outline and fill it in.
+  let added = 0;
+  if (o.edges && !o.maskOverride) {
+    edges();
+    const mx = Math.round(box.w * 0.22), my = Math.round(box.h * 0.45);
+    const R = { x0: Math.max(0, box.x0 - mx), y0: Math.max(0, box.y0 - my), x1: Math.min(w - 1, box.x1 + mx), y1: Math.min(h - 1, box.y1 + my) };
+    const E = new Uint8Array(w * h);
+    for (let y = R.y0; y <= R.y1; y++) for (let x = R.x0; x <= R.x1; x++) { const i = y * w + x; E[i] = filled[i] || G[i] > edgeThr ? 1 : 0; }
+    // sunglasses are symmetric: a stretch of outline lost on one side is usually visible on the other
+    const ax2 = Math.round(2 * symmetry(filled, w, h, box).axis);
+    for (let y = R.y0; y <= R.y1; y++) for (let x = R.x0; x <= R.x1; x++) { const xm = ax2 - x; if (xm >= R.x0 && xm <= R.x1 && G[y * w + xm] > edgeThr) E[y * w + x] = 1; }
+    const rc = Math.max(2, Math.round(box.w * (o.edgeClose ?? 0.016)));
+    const Ec = closeM(E, w, h, rc);
+    let F = fillHoles(Ec, w, h);
+    if (o.debug) { o.debug.fill = { E: countMask(E), Ec: countMask(Ec), F: countMask(F) }; o.debug.E = E; o.debug.R = R; }
+    F = openM(F, w, h, Math.max(1.5, rc * 0.6));
+    if (o.debug) o.debug.fill.Fo = countMask(F);
+    // keep only what touches the sunglasses already found
+    const { lab: fl, comps: fc } = labelComponents(F, w, h);
+    const keep = new Set(); for (let i = 0; i < w * h; i++) if (filled[i] && fl[i]) keep.add(fl[i]);
+    let grown = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) grown[i] = keep.has(fl[i]) ? 1 : 0;
+    // the outline sits half outside the object: trim that halo
+    grown = erode(grown, w, h, 2);
+    let n0 = 0, n1 = 0;
+    for (let i = 0; i < w * h; i++) { grown[i] = grown[i] || filled[i] ? 1 : 0; n0 += filled[i]; n1 += grown[i]; }
+    const gb = bboxOf(grown, w, h);
+    const s0 = glassesShapeScore(i => filled[i], w, h, box), s1 = gb ? glassesShapeScore(i => grown[i], w, h, gb) : 0;
+    if (o.debug) o.debug.edges = { n0, n1, s0, s1, gb, thr: edgeThr, rc };
+    if (gb && n1 > n0 * 1.04 && n1 < n0 * 3 && s1 >= s0 * 0.62 && !(gb.x0 <= 1 || gb.y0 <= 1 || gb.x1 >= w - 2 || gb.y1 >= h - 2)) {
+      for (let i = 0; i < w * h; i++) if (grown[i] && !filled[i]) { filled[i] = 1; fg[i] = 1; added++; }
+      box = gb;
+    }
+  }
+
+  // A pair of sunglasses is one piece: if the two halves came out separate, join them with the
+  // bridge seen in the photo, or (if it can't be seen: clear plastic, a thin wire lost in glare)
+  // with a bridge drawn where it has to be.
+  const synth = new Uint8Array(w * h);
+  let bridge = null;
+  for (let pass = 0; pass < 3; pass++) {
+    const { lab, comps } = labelComponents(filled, w, h);
+    const tot = comps.reduce((a, c) => a + c.area, 0);
+    const big = comps.filter(c => c.area > tot * 0.04).sort((a, b) => a.x0 - b.x0);
+    if (big.length < 2) break;
+    // the two pieces with the smallest horizontal gap
+    let A = null, B = null, gbest = Infinity;
+    for (let i = 0; i < big.length; i++) for (let j = i + 1; j < big.length; j++) {
+      const [a, b] = big[i].sx / big[i].area < big[j].sx / big[j].area ? [big[i], big[j]] : [big[j], big[i]];
+      const gap = b.x0 - a.x1; if (gap < gbest) { gbest = gap; A = a; B = b; }
+    }
+    const r = connectParts(A, B, lab);
+    if (!r) break;
+    bridge = bridge === 'drawn' ? 'drawn' : r;
+  }
+  function connectParts(A, B, lab) {
+    const top = Math.min(A.y0, B.y0), hgt = Math.max(A.y1, B.y1) - top, span = B.x1 - A.x0;
+    const yLim = Math.round(top + hgt * 0.6);
+    // inner edges (upper part) of each piece
+    let xa = -1, xb = w, ia = -1;
+    for (let y = top; y <= yLim; y++) for (let x = A.x0; x <= A.x1; x++) { const i = y * w + x; if (lab[i] === A.id && x > xa) { xa = x; ia = i; } }
+    for (let y = top; y <= yLim; y++) for (let x = B.x0; x <= B.x1; x++) if (lab[y * w + x] === B.id && x < xb) xb = x;
+    if (xa < 0 || xb >= w || xb <= xa) return null;
+    if (xb - xa > span * 0.45) return null; // too far apart to be one pair
+    const x0 = Math.max(0, xa - 3), x1 = Math.min(w - 1, xb + 3), y0 = Math.max(0, top - Math.round(hgt * 0.15)), y1 = Math.min(h - 1, yLim);
+    // evidence: anything a bit different from the background, or a visible edge
+    edges();
+    const ev = new Uint8Array(w * h);
+    const tolEv = (o.bgTol || 45) * 0.45;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const i = y * w + x; if (filled[i] || bgDist(i) > tolEv || G[i] > edgeThr * 0.8) ev[i] = 1; }
+    const evc = closeM(ev, w, h, 2);
+    // is there a path from A to B through the evidence?
+    const seen = new Uint8Array(w * h), st = [ia]; seen[ia] = 1; let reached = false;
+    while (st.length) {
+      const i = st.pop(), x = i % w, y = (i / w) | 0;
+      if (lab[i] === B.id) reached = true;
+      for (const j of [x > x0 ? i - 1 : -1, x < x1 ? i + 1 : -1, y > y0 ? i - w : -1, y < y1 ? i + w : -1]) if (j >= 0 && evc[j] && !seen[j]) { seen[j] = 1; st.push(j); }
+    }
+    if (reached) {
+      let n = 0; const pts = new Uint8Array(w * h);
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const i = y * w + x; if (seen[i] && !filled[i]) { pts[i] = 1; n++; } }
+      // a bridge is a bar, not a slab (a slab means shadow or background got in)
+      if (n <= (x1 - x0 + 1) * Math.max(4, hgt * 0.16)) {
+        const thick = dilate(pts, w, h, 1);
+        for (let i = 0; i < w * h; i++) if (thick[i] && !filled[i]) { filled[i] = 1; fg[i] = 1; }
+        return 'photo';
+      }
+    }
+    // nothing visible: draw a bridge between the upper inner corners, its ends anchored inside each piece
+    const t = Math.max(3, span * 0.022);
+    const anchor = (col, id) => { for (let y = top; y <= yLim; y++) if (lab[y * w + col] === id) return y; return -1; };
+    let cA = xa - Math.round(t), cB = xb + Math.round(t), yA = anchor(cA, A.id), yB = anchor(cB, B.id);
+    if (yA < 0) { cA = xa; yA = anchor(xa, A.id); }
+    if (yB < 0) { cB = xb; yB = anchor(xb, B.id); }
+    if (yA < 0 || yB < 0) return null;
+    yA += t * 0.75; yB += t * 0.75;
+    // a separate piece in between (a bridge bar seen apart from the rims): go through it
+    let mx0 = w, mx1 = -1, my = 0, mn = 0;
+    for (let y = y0; y <= y1; y++) for (let x = xa + 1; x < xb; x++) {
+      const i = y * w + x; if (filled[i] && lab[i] !== A.id && lab[i] !== B.id) { if (x < mx0) mx0 = x; if (x > mx1) mx1 = x; my += y; mn++; }
+    }
+    const mid = mn > t * t ? my / mn : null;
+    const put = i => { if (!filled[i]) { filled[i] = 1; fg[i] = 1; synth[i] = 1; } };
+    if (mid != null) {
+      // short struts from the bar's ends to the nearest point of each side
+      const nearest = (P, id) => {
+        let b = null, bd = Infinity;
+        for (let y = y0; y <= y1; y++) for (let x = Math.max(0, P[0] - span); x <= Math.min(w - 1, P[0] + span); x++) {
+          if (lab[y * w + x] !== id) continue; const dd = (x - P[0]) ** 2 + (y - P[1]) ** 2; if (dd < bd) { bd = dd; b = [x, y]; }
+        }
+        return b;
+      };
+      const strut = (P, Q) => {
+        const dx = Q[0] - P[0], dy = Q[1] - P[1], L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L;
+        const S = [P[0] - ux * t * 0.75, P[1] - uy * t * 0.75], E = [Q[0] + ux * t * 0.75, Q[1] + uy * t * 0.75], r = t / 2;
+        const bx0 = Math.max(0, Math.floor(Math.min(S[0], E[0]) - r)), bx1 = Math.min(w - 1, Math.ceil(Math.max(S[0], E[0]) + r));
+        const by0 = Math.max(0, Math.floor(Math.min(S[1], E[1]) - r)), by1 = Math.min(h - 1, Math.ceil(Math.max(S[1], E[1]) + r));
+        const ex = E[0] - S[0], ey = E[1] - S[1], LL = ex * ex + ey * ey || 1;
+        for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) {
+          const u = Math.max(0, Math.min(1, ((x - S[0]) * ex + (y - S[1]) * ey) / LL));
+          if ((x - S[0] - u * ex) ** 2 + (y - S[1] - u * ey) ** 2 <= r * r) put(y * w + x);
+        }
+      };
+      const PA = nearest([mx0, mid], A.id), PB = nearest([mx1, mid], B.id);
+      if (PA && PB) { strut(PA, [mx0, mid]); strut(PB, [mx1, mid]); return 'drawn'; }
+    }
+    for (let x = cA; x <= cB; x++) {
+      const u = (x - cA) / Math.max(1, cB - cA);
+      let yc = yA + (yB - yA) * u - Math.sin(Math.PI * u) * t * 0.35;
+      for (let y = Math.round(yc - t / 2); y <= Math.round(yc + t / 2); y++) {
+        if (y < 0 || y >= h || x < 0 || x >= w) continue; const i = y * w + x;
+        if (!filled[i]) { filled[i] = 1; fg[i] = 1; synth[i] = 1; }
+      }
+    }
+    return 'drawn';
+  }
+  if (bridge) box = bboxOf(filled, w, h);
+
   // the lens markers must lie on the selected object
   if (o.seeds) o.seeds = o.seeds.map(sd => (sd && filled[sd[1] * w + sd[0]] ? sd : null));
   const cx = (box.x0 + box.x1) / 2;
-
-  // Seed points (lens centres): the deepest interior point of the silhouette in each half.
   const dtF = distanceTransform(filled, w, h);
+  // Seed points (lens centres): the deepest interior point of the silhouette in each half.
   let seeds = o.seeds;
   if (!seeds || !seeds[0] || !seeds[1]) {
-    const auto = [null, null]; const best = [-1, -1];
+    const auto = [null, null]; const bst = [-1, -1];
     for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) {
       const v = dtF[y * w + x]; const s = x < cx ? 0 : 1;
-      if (v > best[s]) { best[s] = v; auto[s] = [x, y]; }
+      if (v > bst[s]) { bst[s] = v; auto[s] = [x, y]; }
     }
     seeds = [o.seeds?.[0] || auto[0], o.seeds?.[1] || auto[1]];
   }
-  const rimPx = Math.max(2, box.w * o.rimPct / 100);
-
-  const holes = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) holes[i] = filled[i] && !fg[i] ? 1 : 0;
-
+  const rimPrior = Math.max(2, box.w * o.rimPct / 100);
   const sideArea = [0, 0];
   for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if (filled[y * w + x]) sideArea[x < cx ? 0 : 1]++;
+  const seedY = ((seeds[0] || seeds[1] || [0, (box.y0 + box.y1) / 2])[1] + (seeds[1] || seeds[0] || [0, (box.y0 + box.y1) / 2])[1]) / 2;
 
-  // Learn the frame's colours from pixels close to the outer silhouette edge. Only the upper part:
-  // half-rimless sunglasses have no frame under the lenses, so there the edge is lens.
+  // How thick is the rim? Walk inwards from the outline, layer by layer, along the top half
+  // (every frame has a top rim; half-rimless ones have none at the bottom) and find where the
+  // colour changes from frame to lens.
+  let rim = o.rim ?? null;
+  const maxT = Math.max(6, Math.round(box.w * 0.09));
+  const layers = Array.from({ length: maxT + 2 }, () => [0, 0, 0, 0]);
+  for (let y = box.y0; y < seedY; y++) for (let x = box.x0; x <= box.x1; x++) {
+    const i = y * w + x; if (!filled[i] || synth[i]) continue;
+    const t = Math.floor(dtF[i]); if (t < 1 || t > maxT + 1) continue;
+    const L = layers[t], p = i * 4; L[0] += d[p]; L[1] += d[p + 1]; L[2] += d[p + 2]; L[3]++;
+  }
+  const lm = layers.map(L => (L[3] ? [L[0] / L[3], L[1] / L[3], L[2] / L[3]] : null));
+  const avgL = (a, b) => { let r = 0, g = 0, bb = 0, n = 0; for (let t = a; t <= b; t++) if (lm[t]) { r += lm[t][0]; g += lm[t][1]; bb += lm[t][2]; n++; } return n ? [r / n, g / n, bb / n] : null; };
+  const cdist = (u, v) => Math.sqrt((u[0] - v[0]) ** 2 + (u[1] - v[1]) ** 2 + (u[2] - v[2]) ** 2);
+  // Change point: split the layers (from 3 in: 1-2 are the soft edge) into an outer part (frame)
+  // and an inner part (lens) with the most different colours.
+  let rimJump = 0;
+  if (rim == null) {
+    const cnt = layers.map(L => L[3]);
+    let bestE = Infinity, bestT = 0;
+    const segStat = (a, b) => { let n = 0; const m = [0, 0, 0]; for (let t = a; t <= b; t++) if (lm[t]) { for (let k = 0; k < 3; k++) m[k] += lm[t][k] * cnt[t]; n += cnt[t]; } if (!n) return null; for (let k = 0; k < 3; k++) m[k] /= n; let e = 0; for (let t = a; t <= b; t++) if (lm[t]) e += cnt[t] * cdist(lm[t], m) ** 2; return { m, e }; };
+    for (let t = 4; t <= maxT - 3; t++) {
+      const A = segStat(3, t), B = segStat(t + 1, maxT);
+      if (!A || !B) continue;
+      if (A.e + B.e < bestE) { bestE = A.e + B.e; bestT = t; rimJump = cdist(A.m, B.m); }
+    }
+    // a real frame-to-lens line is sharp; a gradient lens only drifts
+    const local = bestT ? cdist(avgL(Math.max(3, bestT - 2), bestT), avgL(bestT + 1, bestT + 3) || [0, 0, 0]) : 0;
+    if (rimJump > 22 && local > Math.max(5, rimJump * 0.2)) rim = bestT + 0.5;
+    if (o.debug) o.debug.rim = { bestT, rimJump, local };
+    // a thin wire rim hides inside the soft edge: its colour shows in layers 3-4 only
+    if (rim == null && lm[2] && lm[6]) { const thin = cdist(avgL(1, 2), avgL(5, 9)); if (thin > 45) rim = 3; }
+  }
+  if (o.debug) o.debug.profile = lm.slice(1, 40).map(c => (c ? Math.round((c[0] + c[1] + c[2]) / 3) : null)).join(' ');
+  let R = rim ?? rimPrior;
+
+  // Colours of the frame (just inside the outline) and of the lenses (deep inside).
   const frameSamples = [];
   {
-    const lo = 2, hi = Math.max(3, rimPx * 0.5);
-    const cand = [];
-    const yTop = box.y0 + Math.round(box.h * 0.55);
-    for (let y = box.y0; y <= yTop; y++) for (let x = box.x0; x <= box.x1; x++) {
-      const i = y * w + x; const v = dtF[i]; if (v >= lo && v <= hi && fg[i]) cand.push(i);
+    const hi = rim != null ? Math.max(3.9, rim * 0.7) : 3.9, cand = [];
+    for (let y = box.y0; y < seedY; y++) for (let x = box.x0; x <= box.x1; x++) {
+      const i = y * w + x; const v = dtF[i]; if (v >= 2 && v <= hi && !synth[i]) cand.push(i);
     }
     const step = Math.max(1, Math.floor(cand.length / 4000));
     for (let k = 0; k < cand.length; k += step) { const p = cand[k] * 4; frameSamples.push([d[p], d[p + 1], d[p + 2]]); }
   }
-  const frameCenters = kmeans(frameSamples, 5, 10);
-  const dist2 = (p, c) => { const a = d[p] - c[0], b = d[p + 1] - c[1], e = d[p + 2] - c[2]; return a * a + b * b + e * e; };
-  const cdist2 = (u, v) => (u[0] - v[0]) ** 2 + (u[1] - v[1]) ** 2 + (u[2] - v[2]) ** 2;
-
-  // Colours well inside each half that don't match the frame: most likely the lens (this catches
-  // lenses that are darker at the bottom or have reflections, which the seed patch alone misses).
-  const interiorLens = [0, 1].map(s => {
-    const px = [];
-    const step = Math.max(1, Math.floor(sideArea[s] / 6000));
-    let k = 0;
+  let frameCenters = [[30, 30, 30]], frameMain = frameCenters;
+  if (frameSamples.length) {
+    const fk = kmeansCounts(frameSamples, 4, 10), ft = fk.counts.reduce((a, b) => a + b, 0);
+    frameCenters = fk.centers; frameMain = fk.centers.filter((c, j) => fk.counts[j] >= ft * 0.18);
+    if (!frameMain.length) frameMain = frameCenters;
+  }
+  const lensCenters = [0, 1].map(s => {
+    const px = []; const step = Math.max(1, Math.floor(sideArea[s] / 6000)); let k = 0;
     for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) {
       if ((x < cx ? 0 : 1) !== s) continue;
-      const i = y * w + x; if (!fg[i] || dtF[i] < rimPx * 1.2) continue;
+      const i = y * w + x; if (!filled[i] || dtF[i] < R * 1.4 + 2) continue;
       if (k++ % step === 0) px.push([d[i * 4], d[i * 4 + 1], d[i * 4 + 2]]);
     }
-    if (px.length < 50) return [];
+    const sd = seeds[s];
+    if (sd) for (let yy = sd[1] - 5; yy <= sd[1] + 5; yy++) for (let xx = sd[0] - 5; xx <= sd[0] + 5; xx++) {
+      if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue; const p = (yy * w + xx) * 4; px.push([d[p], d[p + 1], d[p + 2]]);
+    }
+    if (px.length < 20) return [];
     const { centers, counts } = kmeansCounts(px, 4, 8);
     const tot = counts.reduce((a, b) => a + b, 0);
-    return centers.filter((c, j) => counts[j] > tot * 0.08 && frameCenters.every(f => cdist2(c, f) > 45 * 45));
+    return centers.filter((c, j) => counts[j] > tot * 0.06);
   });
+  // How well can colour alone tell frame from lens? (black frame + dark lenses: hardly)
+  const sepOf = s => Math.min(...lensCenters[s].map(c => Math.min(...frameMain.map(f => cdist(c, f)))), 999);
 
-  const regionGrow = (seed, s) => {
-    const [sx, sy] = seed; const lensSamples = [];
-    for (let yy = sy - 6; yy <= sy + 6; yy++) for (let xx = sx - 6; xx <= sx + 6; xx++) {
-      if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-      const p = (yy * w + xx) * 4; lensSamples.push([d[p], d[p + 1], d[p + 2]]);
+  if (rim == null && sepOf(0) > 60 && sepOf(1) > 60) { rim = 3; R = 3; }
+  // Each pixel: lens or frame? Colour evidence plus where it is (near the outline = frame).
+  const lensSide = (s, Rr) => {
+    const seed = seeds[s].slice();
+    const sep = sepOf(s), wC = sep > 45 ? 1 : sep > 25 ? 0.6 : 0.25, wS = sep > 60 ? 0.3 : 0.55;
+    const lc = lensCenters[s].filter(c => frameMain.every(f => cdist(c, f) > 18));
+    const L = lc.length ? lc : lensCenters[s];
+    const cand = new Uint8Array(w * h);
+    for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) {
+      if ((x < cx ? 0 : 1) !== s) continue;
+      const i = y * w + x; if (!filled[i] || synth[i]) continue;
+      const p = i * 4; let dl = Infinity, df = Infinity;
+      for (const c of L) dl = Math.min(dl, (d[p] - c[0]) ** 2 + (d[p + 1] - c[1]) ** 2 + (d[p + 2] - c[2]) ** 2);
+      for (const c of frameMain) df = Math.min(df, (d[p] - c[0]) ** 2 + (d[p + 1] - c[1]) ** 2 + (d[p + 2] - c[2]) ** 2);
+      dl = Math.sqrt(dl); df = Math.sqrt(df);
+      const ec = (dl - df) / (dl + df + 12);
+      const es = Math.max(-1.5, Math.min(1.5, (Rr - dtF[i]) / Math.max(1.5, Rr * 0.45)));
+      if (wC * ec + wS * es < 0 && dtF[i] >= Math.min(1.5, Rr * 0.5)) cand[i] = 1;
     }
-    const lensCenters = kmeans(lensSamples, 2, 6).concat(interiorLens[s] || []);
-    const t2 = o.lensTol * o.lensTol;
-    const lensLike = j => {
-      if (!filled[j] || dtF[j] < 1.5) return false;
-      const p = j * 4;
-      let dl = Infinity; for (const c of lensCenters) dl = Math.min(dl, dist2(p, c));
-      if (dl > t2) return false;
-      let df = Infinity; for (const c of frameCenters) df = Math.min(df, dist2(p, c));
-      return dl < df * 0.8;
-    };
-    const out = new Uint8Array(w * h);
-    const s0 = sy * w + sx; const st = [s0]; out[s0] = 1;
-    while (st.length) {
-      const i = st.pop(), x = i % w, y = (i / w) | 0;
-      const nb = [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1];
-      for (const j of nb) if (j >= 0 && !out[j] && lensLike(j)) { out[j] = 1; st.push(j); }
-    }
-    // drop thin leaks into the rim, then smooth and fill reflections/holes
-    let m = openM(out, w, h, Math.max(1, rimPx * 0.15));
-    m = componentAt(m, w, h, sx, sy);
-    if (!countMask(m)) m = out;
-    m = fillHoles(closeM(m, w, h, 3), w, h);
-    // lenses are (almost always) convex: close notches left by reflections or glare
-    const hull = convexHullMask(m, w, h);
-    for (let i = 0; i < w * h; i++) hull[i] = hull[i] && filled[i] ? 1 : 0;
-    const a0 = countMask(m), a1 = countMask(hull);
-    return a1 < a0 * 1.15 ? hull : m;
-  };
-  const inset = (seed) => {
-    const e = erode(filled, w, h, rimPx);
     let [sx, sy] = seed;
-    if (!e[sy * w + sx]) { // move the seed to the nearest eroded pixel
-      let bd = 1e9;
-      for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if (e[y * w + x]) {
-        const dd = (x - seed[0]) ** 2 + (y - seed[1]) ** 2; if (dd < bd) { bd = dd; sx = x; sy = y; }
-      }
+    if (!cand[sy * w + sx]) { // move the seed onto the nearest lens pixel
+      let bd = Infinity;
+      for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if (cand[y * w + x]) { const dd = (x - seed[0]) ** 2 + (y - seed[1]) ** 2; if (dd < bd) { bd = dd; sx = x; sy = y; } }
     }
-    return componentAt(e, w, h, sx, sy);
+    let m = componentAt(openM(cand, w, h, Math.max(1, Rr * 0.15)), w, h, sx, sy);
+    if (!countMask(m)) m = componentAt(cand, w, h, sx, sy);
+    m = fillHoles(closeM(m, w, h, 3), w, h);
+    const hull = convexHullMask(m, w, h);
+    for (let i = 0; i < w * h; i++) hull[i] = hull[i] && filled[i] && !synth[i] ? 1 : 0;
+    if (countMask(hull) < countMask(m) * 1.2) m = hull;
+    // keep each lens on its own side of the bridge
+    for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if ((x < cx ? 0 : 1) !== s) m[y * w + x] = 0;
+    const a = countMask(m);
+    return { m, ok: a >= sideArea[s] * 0.15 && a <= sideArea[s] * (rimless || Rr < 8 ? 0.985 : 0.92) };
   };
-
+  const rimless = o.rimless || (rim != null && rim <= 3 && !(sepOf(0) > 45 && sepOf(1) > 45));
   const lens = new Uint8Array(w * h);
   const modesUsed = [];
   for (let s = 0; s < 2; s++) {
-    const seed = seeds[s]; if (!seed) continue;
-    const si = seed[1] * w + seed[0];
-    let m = null, mode = o.lensMode;
-    const plausible = mm => { const a = countMask(mm); return a > sideArea[s] * 0.15 && a < sideArea[s] * 0.88; };
-    if (mode === 'auto') {
-      if (holes[si]) { const c = componentAt(holes, w, h, seed[0], seed[1]); if (plausible(c)) { m = c; mode = 'clear'; } }
-      if (!m) { const c = regionGrow(seed, s); if (plausible(c)) { m = c; mode = 'color'; } }
-      if (!m) { m = inset(seed); mode = 'inset'; }
-    } else if (mode === 'clear') {
-      m = holes[si] ? componentAt(holes, w, h, seed[0], seed[1]) : inset(seed);
-    } else if (mode === 'color') m = regionGrow(seed, s);
-    else m = inset(seed);
+    if (!seeds[s] || !lensCenters[s].length) continue;
+    let r = lensSide(s, R), mode = 'color';
+    if (!r.ok && rim != null && rim >= 8) { r = lensSide(s, rimPrior); mode = 'color-prior'; }
+    if (!r.ok) { // implausible: "inside the rim"
+      const e = erode(filled, w, h, rimPrior); const m = componentAt(e, w, h, seeds[s][0], seeds[s][1]);
+      if (!countMask(m)) continue;
+      r = { m }; mode = 'inset';
+    }
     modesUsed.push(mode);
-    for (let i = 0; i < w * h; i++) if (m[i]) lens[i] = 1;
+    for (let i = 0; i < w * h; i++) if (r.m[i]) lens[i] = 1;
   }
   const frame = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) frame[i] = filled[i] && !lens[i] ? 1 : 0;
 
-  // Lens tint = average colour inside the lenses (fallback: dark grey for clear lenses).
+  // Lens tint = average colour inside the lenses.
   let lr = 0, lg = 0, lb = 0, ln = 0;
-  for (let i = 0; i < w * h; i++) if (lens[i] && fg[i]) { lr += d[i * 4]; lg += d[i * 4 + 1]; lb += d[i * 4 + 2]; ln++; }
+  for (let i = 0; i < w * h; i++) if (lens[i]) { lr += d[i * 4]; lg += d[i * 4 + 1]; lb += d[i * 4 + 2]; ln++; }
   const lensColor = ln > 50 ? [lr / ln, lg / ln, lb / ln] : [70, 70, 70];
-  const clear = modesUsed.length > 0 && modesUsed.every(m => m === 'clear');
+  // See-through parts look like the background behind them.
+  let fdist = 0, fn = 0, ldist = 0;
+  const fc = [0, 0, 0];
+  for (let i = 0; i < w * h; i += 3) if (frame[i] && !synth[i]) { fdist += bgDist(i); fn++; fc[0] += d[i * 4]; fc[1] += d[i * 4 + 1]; fc[2] += d[i * 4 + 2]; }
+  const frameColor = fn ? fc.map(v => v / fn) : [60, 60, 60];
+  for (let i = 0; i < w * h; i += 7) if (lens[i]) ldist += bgDist(i);
+  const frameBgDist = fn ? fdist / fn : 255;
+  const clear = ln > 50 && ldist / Math.max(1, ln / 7) < 28; // clear lenses
+  let translucent = 0;
+  if (o.maskOverride && o.maskOverride.alpha) { // cut-out PNG: is the frame itself see-through?
+    const A = o.maskOverride.alpha; let k = 0, n = 0;
+    for (let i = 0; i < w * h; i++) if (frame[i] && !synth[i] && dtF[i] > 2) { n++; if (A[i] < 205) k++; }
+    translucent = n ? k / n : 0;
+  }
+  const clearFrame = fn > 50 && (o.clearFrame ?? (frameBgDist < 38 || translucent > 0.35));
+  const stats = { rimJump, frameBgDist, edgeAdded: added / Math.max(1, countMask(filled)), sep: Math.min(sepOf(0), sepOf(1)), rim: R / box.w, rimFound: rim != null, translucent, bridge };
 
-  return { w, h, bg, fg, filled, lens, frame, box, seeds, modes: modesUsed, lensColor, clear, canvas, lab: sel.lab, others: sel.others, confidence: sel.chosen.shape ?? 0, roi: o.roi };
+  return { w, h, bg, fg, filled, lens, frame, synth, box, seeds, modes: modesUsed, lensColor, frameColor, clear, clearFrame, bridge, stats, transparentBg: !!o.maskOverride, canvas, lab: sel.lab, others: sel.others, confidence: sel.chosen.shape ?? 0, roi: o.roi };
+}
+
+// Edge strength (Sobel, brightness + colour), roughly in 0..255 units per pixel step.
+function edgeStrength(d, w, h) {
+  const n = w * h, L = new Float32Array(n), A = new Float32Array(n), B = new Float32Array(n), G = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2]; L[i] = (r + g + b) / 3; A[i] = r - g; B[i] = (r + g) / 2 - b; }
+  // a light blur first: keeps faint outlines, drops sensor/JPEG noise
+  const Ls = boxBlur(L, w, h, 1), As = boxBlur(A, w, h, 1), Bs = boxBlur(B, w, h, 1);
+  L.set(Ls); A.set(As); B.set(Bs);
+  const sob = (F, i) => {
+    const gx = F[i - w + 1] + 2 * F[i + 1] + F[i + w + 1] - F[i - w - 1] - 2 * F[i - 1] - F[i + w - 1];
+    const gy = F[i + w - 1] + 2 * F[i + w] + F[i + w + 1] - F[i - w - 1] - 2 * F[i - w] - F[i - w + 1];
+    return Math.sqrt(gx * gx + gy * gy) / 4;
+  };
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; G[i] = Math.max(sob(L, i), 0.7 * Math.max(sob(A, i), sob(B, i))); }
+  return G;
+}
+// Typical edge strength of the background (around the border of the photo).
+function borderLevel(G, w, h) {
+  const v = [];
+  for (let b = 2; b < 8; b++) {
+    for (let x = 2; x < w - 2; x += 3) { v.push(G[b * w + x], G[(h - 1 - b) * w + x]); }
+    for (let y = 2; y < h - 2; y += 3) { v.push(G[y * w + b], G[y * w + w - 1 - b]); }
+  }
+  v.sort((a, b) => a - b);
+  return v[Math.floor(v.length * 0.75)] || 2;
 }
 
 // Principal axis of a component: orientation and elongation (long axis / short axis).
@@ -568,6 +833,14 @@ export function straighten(canvas, mask) {
   for (let y = 0; y < h; y += 4) { add(y * w); add(y * w + w - 1); }
   const c2 = rotateCanvas(canvas, -angle, fill.map(v => v / k));
   const m2 = canvasToMask(rotateCanvas(maskToCanvas(mask, w, h), -angle, [0, 0, 0]));
+  if (mask.alpha) {
+    const ac = document.createElement('canvas'); ac.width = w; ac.height = h;
+    const actx = ac.getContext('2d', { willReadFrequently: true }); const im = actx.createImageData(w, h);
+    for (let i = 0; i < w * h; i++) { im.data[i * 4] = im.data[i * 4 + 1] = im.data[i * 4 + 2] = mask.alpha[i]; im.data[i * 4 + 3] = 255; }
+    actx.putImageData(im, 0, 0);
+    const rd = rotateCanvas(ac, -angle, [0, 0, 0]).getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c2.width, c2.height).data;
+    m2.alpha = new Uint8Array(c2.width * c2.height); for (let i = 0; i < m2.alpha.length; i++) m2.alpha[i] = rd[i * 4];
+  }
   return { canvas: c2, mask: m2, angle };
 }
 
@@ -701,7 +974,7 @@ export function viewScores(canvas) {
   const alpha = extractAlpha(canvas);
   let front = 0, side = 0, iou = 0;
   try {
-    const seg = segmentFront(canvas, { maskOverride: alpha });
+    const seg = segmentFront(canvas, { maskOverride: alpha, edges: false });
     iou = symmetry(seg.filled, seg.w, seg.h, seg.box).iou;
     const ar = seg.box.w / seg.box.h;
     const arScore = ar < 1.7 ? Math.max(0, (ar - 1.1) / 0.6) : ar > 4.2 ? Math.max(0, 1 - (ar - 4.2) / 1.5) : 1;
@@ -994,15 +1267,25 @@ export function buildModel(front, side, params) {
   group.name = 'Sunglasses';
 
   // --- frame front ---
-  const frameField = mirrored(makeField(frame, w, h, crop, f));
-  const frameTex = paddedTexture(canvas, frame, w, crop);
+  // thin wire rims and bridges would vanish at the mesh resolution: give them a minimum thickness
+  const frameSolid = dilate(frame, w, h, Math.max(1, f * 0.75));
+  const frameField = mirrored(makeField(frameSolid, w, h, crop, f));
+  const synth = front.synth;
+  const texMask = synth ? frame.map((v, i) => (v && !synth[i] ? 1 : 0)) : frame; // a drawn bridge takes the frame's colour
+  const frameTex = paddedTexture(canvas, texMask, w, crop);
+  const clearFrame = P.clearFrame ?? front.clearFrame;
+  const clearTint = () => { const a = frameTex.avg, m = Math.max(...a, 1); return new THREE.Color(`rgb(${a.map(v => Math.round(200 + 55 * v / m)).join(',')})`); };
   const frameGeo = toCreasedNormals(marchSheet(frameField, 0.5, map, (gx, gy, x) => bend(x) + P.thicknessMm, (gx, gy, x) => bend(x)), Math.PI / 5);
-  const frameMat = new THREE.MeshPhysicalMaterial({
-    map: canvasTexture(frameTex.canvas), roughness: 1 - P.frameGloss * 0.85, metalness: 0.05,
-    clearcoat: P.frameGloss, clearcoatRoughness: 0.15, side: THREE.DoubleSide,
-  });
+  // Clear plastic: see-through and glossy rather than painted with the background behind it.
+  const frameMat = clearFrame
+    ? new THREE.MeshPhysicalMaterial({ color: clearTint(), transparent: true, opacity: 0.38, roughness: 0.06, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.04, envMapIntensity: 1.6, side: THREE.DoubleSide, depthWrite: false })
+    : new THREE.MeshPhysicalMaterial({
+      map: canvasTexture(frameTex.canvas), roughness: 1 - P.frameGloss * 0.85, metalness: 0.05,
+      clearcoat: P.frameGloss, clearcoatRoughness: 0.15, side: THREE.DoubleSide,
+    });
   const frameMesh = new THREE.Mesh(frameGeo, frameMat);
   frameMesh.name = 'Frame';
+  if (clearFrame) frameMesh.renderOrder = 3;
   group.add(frameMesh);
 
   // --- lenses (domed sheet tucked inside the frame) ---
@@ -1072,6 +1355,7 @@ export function buildModel(front, side, params) {
   }
   const templeMatBase = new THREE.MeshPhysicalMaterial({ roughness: 1 - P.frameGloss * 0.85, metalness: 0.05, clearcoat: P.frameGloss, clearcoatRoughness: 0.15, side: THREE.DoubleSide });
   const templeMesh = buildTempleMesh(sideSeg, P.templeLengthMm, P.templeThicknessMm, templeMatBase);
+  if (clearFrame) { templeMesh.material.dispose(); templeMesh.material.map?.dispose(); templeMesh.material = frameMat.clone(); templeMesh.renderOrder = 3; }
   const right = new THREE.Group(); right.name = 'TempleRight';
   templeMesh.name = 'TempleRightMesh';
   templeMesh.rotation.y = Math.PI / 2 - 0.035; // runs backwards along -Z, splayed slightly outwards
@@ -1094,7 +1378,7 @@ export function buildModel(front, side, params) {
   group.userData = {
     kind: 'sunglasses-scan', frameWidthMm: P.frameWidthMm, frameHeightMm: box.h * mmPerPx,
     lensCentersMm, lensSquareness, lensHeightMm,
-    hinge: [hingeXmm, hingeYmm, hingeZ], params: P,
+    hinge: [hingeXmm, hingeYmm, hingeZ], params: P, clearFrame: !!clearFrame,
   };
   let tris = 0; group.traverse(o => { if (o.isMesh) tris += o.geometry.attributes.position.count / 3; });
   group.userData.triangles = Math.round(tris);

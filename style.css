@@ -119,6 +119,24 @@ h1 em { font-style: normal; background: var(--grad); -webkit-background-clip: te
 .pair-head .muted { font-size: 13.5px; }
 #btnResetSize { display: block; margin: 0 0 18px; }
 .other-photo { margin-top: 16px; }
+.rate { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 14px 0 4px; padding: 10px 12px 10px 14px; border-radius: 14px; background: rgba(255,255,255,.05); border: 1px solid var(--line); font-size: 14.5px; font-weight: 600; }
+.rate-btns { display: flex; gap: 6px; }
+.rate-btn { width: 44px; height: 40px; border-radius: 12px; border: 1px solid var(--line); background: var(--glass); font-size: 19px; line-height: 1; transition: transform .12s, background .2s; }
+.rate-btn:hover:not(:disabled) { background: var(--glass2); transform: translateY(-1px); }
+.rate-btn.on { background: var(--grad); border-color: transparent; }
+.rate-btn:disabled:not(.on) { opacity: .35; }
+.rate.done { color: var(--muted); }
+.alts { margin: 8px 0 4px; }
+.alts-q { margin: 6px 0 10px; font-size: 14.5px; }
+.alts-q .muted { font-size: 13px; }
+.alt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+.alt { position: relative; padding: 0 0 6px; border-radius: 12px; border: 1px solid var(--line); background: radial-gradient(ellipse at 50% 40%, rgba(255,255,255,.16), rgba(255,255,255,.03) 70%); overflow: hidden; text-align: center; font-size: 12px; color: var(--muted); transition: border-color .2s, transform .12s; }
+.alt:hover { border-color: rgba(255,92,138,.7); transform: translateY(-1px); }
+.alt img { display: block; width: 100%; aspect-ratio: 16/9; object-fit: contain; }
+.alt.wait { pointer-events: none; }
+.alt.wait::before { content: ""; display: block; width: 100%; aspect-ratio: 16/9; background: linear-gradient(90deg, transparent, rgba(255,255,255,.08), transparent); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.learn-note { font-size: 12.5px; margin: 6px 0 0; }
 .thumbs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
 .thumbs button { padding: 0; border: 2px solid transparent; border-radius: 10px; overflow: hidden; background: #fff; aspect-ratio: 4/3; }
 .thumbs button.on { border-color: var(--a2); }

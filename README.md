@@ -34,7 +34,9 @@ The app opens in your browser. Keep the small terminal window open while you use
    `52□18 145` (lens width, bridge, arm length). The real frame width is measured on the
    photo from the listed lens width, so they appear at their true size.
 2. **Adjust:** turn the 3D model around, and change the width or arm length if needed.
-   If the app picked the wrong photo, tap "Doesn't look right? Pick another photo".
+   Tell it whether the 3D pair looks right with 👍 or 👎. After a 👎 it shows the other ways
+   it can read the photo; tap the one that looks closest. That teaches the scanner (see below).
+   If the app picked the wrong photo, open "Use a different photo".
 3. **Try on:** use your camera or a selfie. Your face is measured (from your iris, which is
    about 11.7 mm across in nearly everyone) and the fit is checked: width, eye position,
    face shape and proportion. Save a picture to share or compare.
@@ -48,8 +50,32 @@ shop's site, or choose the shop's product photo from your phone instead.
 
 No link handy? Tap **Try an example** on the first page.
 
+## Teaching the scanner
+
+The scanner has a few ways of reading a photo: standard, thin metal or rimless, clear or faint
+frames, ignoring shadows and background, and picking up faint parts. Each 👍 or 👎 is saved
+with a short description of the photo (a list of numbers: how bright the background is, how
+much the frame stands out, how thick the rim looks...). A new photo is then read the way that
+worked best for the most similar photos you rated before. The ratings stay on your device.
+
+**Training bench:** to rate lots of photos at once, open
+**https://jacobtrotman.github.io/shade-scanner/trainer.html** (on a computer with the
+launcher: http://127.0.0.1:8765/trainer.html). Drop in a folder of sunglasses photos. Each
+one is scanned and built in 3D. Press **G** if it looks right, or **B** and then **1**–**4**
+to pick the version that is right (**0** if none are, **U** to undo). The numbers at the top
+show how often the standard scan was right and how often it is right with what it learned.
+The bench is a separate page and is not linked from the app.
+
+**Building it into the app for everyone:** what you rate on one device stays on that device.
+To give every phone the same learning, on the bench tap **Download learning file**, then on
+GitHub open the **shade-scanner** repository, choose **Add file → Upload files**, drop in
+`learned.json` and commit. Phones pick it up the next time the app updates. To combine
+ratings from several devices, use **Add a learning file** on the bench before downloading.
+
 ## What's inside
 * `index.html`, `style.css`, `js/`: the app (listing reader, 3D builder, try-on, fit check)
+* `trainer.html`, `bench.css`, `js/bench.js`: the training bench; `js/learn.js`: the learning;
+  `learned.json`: the learning built into the app
 * `vendor/three`: three.js 3D engine (MIT licence)
 * `vendor/mediapipe/face_mesh`: Google MediaPipe Face Mesh model and runtime (Apache-2.0), bundled for offline use
 * `launch.py`: the launcher for computers (also downloads the listings you paste; it only

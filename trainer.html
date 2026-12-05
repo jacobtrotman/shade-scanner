@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d12">
+<link rel="icon" href="icons/icon-192.png">
+<title>Shade Scanner – training bench</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="bench.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+</head>
+<body class="bench">
+<div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
+<header class="top">
+  <a class="brand" href="./" aria-label="Back to Shade Scanner">
+    <svg viewBox="0 0 64 28" aria-hidden="true"><defs><linearGradient id="lg0" x1="0" x2="1"><stop offset="0" stop-color="#ffb14a"/><stop offset=".55" stop-color="#ff5c8a"/><stop offset="1" stop-color="#8a6bff"/></linearGradient></defs><path d="M3 6h22c1 0 2 1 2 2v5c0 6-4 10-10 10h-3C8 23 3 19 3 13z M37 8c0-1 1-2 2-2h22v7c0 6-5 10-11 10h-3c-6 0-10-4-10-10z" fill="url(#lg0)"/><path d="M27 9q5-3 10 0" stroke="url(#lg0)" stroke-width="2.4" fill="none"/></svg>
+    <span>Shade</span>
+  </a>
+  <span class="bench-tag">Training bench</span>
+</header>
+
+<main class="bench-main">
+  <section class="panel bench-intro">
+    <h1>Teach the scanner</h1>
+    <p class="muted">Add lots of sunglasses photos. Shop product shots, straight from the front, work best. Each one is scanned and built in 3D. Mark it 👍 if it looks right, or 👎 and then pick the version that is right. The scanner learns which way of reading a photo suits which kind of photo.</p>
+    <div class="drop" id="drop">
+      <b>Drop photos here</b>
+      <span>or <button class="link-btn" id="btnFiles">choose photos</button> · <button class="link-btn" id="btnFolder">a whole folder</button></span>
+    </div>
+    <input type="file" id="files" accept="image/*" multiple hidden>
+    <input type="file" id="folder" webkitdirectory multiple hidden>
+    <p class="muted keys">Keys: <kbd>G</kbd> looks right · <kbd>B</kbd> doesn't · <kbd>1</kbd>–<kbd>4</kbd> pick a version · <kbd>0</kbd> none are right · <kbd>U</kbd> undo. Photos never leave this device.</p>
+  </section>
+
+  <section class="panel bench-stats" id="statsBar">
+    <div class="nums">
+      <div><b id="sRated">0</b><span>rated</span></div>
+      <div><b id="sFirst">–</b><span>right first time</span></div>
+      <div><b id="sStd">–</b><span>standard scan right</span></div>
+      <div><b id="sLearned">–</b><span>with what it learned</span></div>
+    </div>
+    <p class="muted" id="queueNote"></p>
+    <div class="actions">
+      <button class="glass" id="btnExport">⤓ Download learning file</button>
+      <button class="glass" id="btnImport">Add a learning file</button>
+      <button class="link-btn" id="btnReset">Forget everything</button>
+      <input type="file" id="importFile" accept=".json,application/json" hidden>
+    </div>
+    <details class="share">
+      <summary>Make it part of the app for everyone</summary>
+      <p class="muted">What you rate here is used straight away by the app on this device. To build it into the app on every phone, download the learning file, then on GitHub open your <b>shade-scanner</b> repository, choose <b>Add file → Upload files</b>, drop in <code>learned.json</code> and commit. Phones pick it up the next time the app updates. Files from different devices can be combined here with <b>Add a learning file</b> first.</p>
+    </details>
+  </section>
+
+  <section class="cards" id="cards"></section>
+</main>
+<div class="toast" id="toast" role="status" hidden></div>
+<script type="module" src="js/bench.js"></script>
+</body>
+</html>
