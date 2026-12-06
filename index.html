@@ -58,7 +58,7 @@
         </g>
       </svg>
       <h1>Try on <em>any</em> sunglasses</h1>
-      <p class="lead">Paste a link to a pair from any online shop. We build them in 3D, true to size, so you can see how they look on you.</p>
+      <p class="lead">Paste a link to a pair from any online shop, or upload photos of them. We build them in 3D, true to size, so you can see how they look on you.</p>
       <form class="link-box" id="linkForm" autocomplete="off">
         <input id="listingUrl" type="url" inputmode="url" placeholder="Paste the sunglasses' link" spellcheck="false" aria-label="Link to the sunglasses">
         <button type="button" class="paste-btn" id="btnPasteLink" title="Paste" aria-label="Paste link">
@@ -66,9 +66,16 @@
         </button>
         <button type="submit" class="go" aria-label="Go"><svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </form>
+      <div class="or" aria-hidden="true"><span>or</span></div>
+      <button type="button" class="glass upload-btn" id="btnUpload">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 14v4.5c0 .8.7 1.5 1.5 1.5h11c.8 0 1.5-.7 1.5-1.5V14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Upload photos
+      </button>
+      <p class="upload-hint">Shop photos or your own: one straight from the front on a plain background, plus a side view for the arms if you have one.</p>
       <div class="error" id="linkError" hidden></div>
       <p class="sub"><a href="#" id="btnExample">No link handy? Try an example</a></p>
       <input type="file" id="filePhotos" accept="image/*" multiple hidden>
+      <div class="drop-veil" id="dropVeil" hidden><span>Drop the photos to build them</span></div>
     </div>
 
     <div class="loading" id="loading" hidden>
@@ -94,6 +101,10 @@
         <img id="pairThumb" alt="">
         <div><h2 id="pairTitle">Your sunglasses</h2><p id="pairSizes" class="muted"></p></div>
       </div>
+      <form class="size-row" id="sizeForm" autocomplete="off" hidden>
+        <label for="sizeInput">For a true size, type the numbers printed inside the arm</label>
+        <div class="size-in"><input id="sizeInput" inputmode="numeric" placeholder="e.g. 52 18 145" spellcheck="false"><button class="glass" type="submit">Set</button></div>
+      </form>
       <div class="rate" id="rate">
         <span id="rateQ">Does the 3D pair look right?</span>
         <div class="rate-btns">

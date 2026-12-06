@@ -88,6 +88,19 @@ h1 em { font-style: normal; background: var(--grad); -webkit-background-clip: te
 .paste-btn:hover { color: var(--text); background: var(--glass); }
 .go { background: var(--grad); color: #1a0d10; box-shadow: 0 6px 18px rgba(255,92,138,.4); }
 .paste-btn svg, .go svg { width: 22px; height: 22px; }
+.or { display: flex; align-items: center; gap: 12px; margin: 18px auto 14px; max-width: 320px; color: var(--muted); font-size: 13.5px; }
+.or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.upload-btn { display: inline-flex; align-items: center; gap: 9px; padding: 12px 22px; font-size: 16px; color: var(--text); }
+.upload-btn svg { width: 20px; height: 20px; }
+.upload-hint { margin: 10px auto 0; max-width: 400px; font-size: 13.5px; color: var(--muted); }
+.drop-veil { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(11,13,18,.72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); pointer-events: none; }
+.drop-veil span { padding: 26px 34px; border-radius: 20px; border: 2px dashed rgba(255,92,138,.8); font-size: 19px; font-weight: 700; }
+.size-row { margin: 14px 0 4px; }
+.size-row label { display: block; font-size: 13.5px; color: var(--muted); margin-bottom: 6px; }
+.size-in { display: flex; gap: 8px; }
+.size-in input { flex: 1; min-width: 0; background: rgba(255,255,255,.07); border: 1px solid var(--line); border-radius: 12px; color: var(--text); font-size: 16px; padding: 10px 12px; outline: 0; }
+.size-in input:focus { border-color: rgba(255,92,138,.6); }
+.size-in .glass { padding: 9px 16px; font-size: 14.5px; }
 .sub { margin-top: 18px; font-size: 14.5px; color: var(--muted); }
 .sub a { text-decoration: underline; text-underline-offset: 3px; }
 .error { margin: 16px auto 0; max-width: 480px; padding: 12px 16px; border-radius: 14px; background: rgba(255,80,100,.12); border: 1px solid rgba(255,80,100,.35); color: #ffc2cb; font-size: 14.5px; text-align: left; }

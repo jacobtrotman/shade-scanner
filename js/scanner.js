@@ -735,7 +735,7 @@ export function segmentFront(canvas, opts = {}) {
     translucent = n ? k / n : 0;
   }
   const clearFrame = fn > 50 && (o.clearFrame ?? (frameBgDist < 38 || translucent > 0.35));
-  const stats = { rimJump, frameBgDist, edgeAdded: added / Math.max(1, countMask(filled)), sep: Math.min(sepOf(0), sepOf(1)), rim: R / box.w, rimFound: rim != null, translucent, bridge };
+  const stats = { shape: sel.chosen.shape ?? null, rimJump, frameBgDist, edgeAdded: added / Math.max(1, countMask(filled)), sep: Math.min(sepOf(0), sepOf(1)), rim: R / box.w, rimFound: rim != null, translucent, bridge };
 
   return { w, h, bg, fg, filled, lens, frame, synth, box, seeds, modes: modesUsed, lensColor, frameColor, clear, clearFrame, bridge, stats, transparentBg: !!o.maskOverride, canvas, lab: sel.lab, others: sel.others, confidence: sel.chosen.shape ?? 0, roi: o.roi };
 }

@@ -1,6 +1,6 @@
 # Shade Scanner: try on any sunglasses
 
-Paste a link to a pair of sunglasses from an online shop. Shade Scanner builds them in 3D,
+Paste a link to a pair of sunglasses from an online shop, or upload photos of them. Shade Scanner builds them in 3D,
 true to size, and lets you try them on with your camera, with a check of whether they suit
 your face. No accounts and no AI services: the 3D building and face tracking run on your device,
 and your camera feed and photos never leave it.
@@ -33,6 +33,11 @@ The app opens in your browser. Keep the small terminal window open while you use
    front (and a side view for the arms, if there is one), and reads the sizes, such as
    `52□18 145` (lens width, bridge, arm length). The real frame width is measured on the
    photo from the listed lens width, so they appear at their true size.
+
+   **Or upload photos** instead of a link: shop photos or your own, with one taken straight from
+   the front on a plain background (plus a side view for the arms if you have one). On a
+   computer you can also drag photos onto the page or paste a copied photo. For a true size,
+   type the numbers printed inside the arm (such as `52 18 145`) on the next page.
 2. **Adjust:** turn the 3D model around, and change the width or arm length if needed.
    Tell it whether the 3D pair looks right with 👍 or 👎. After a 👎 it shows the other ways
    it can read the photo; tap the one that looks closest. That teaches the scanner (see below).

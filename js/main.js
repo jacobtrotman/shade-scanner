@@ -16,7 +16,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const state = {
   title: '', photos: [], front: null, side: null, frontSeg: null, sideSeg: null,
   sizes: {}, extras: {}, listed: { width: 140, arm: 145 }, width: 140, arm: 145, model: null,
-  variant: 'standard', feat: null, rated: null,
+  variant: 'standard', feat: null, rated: null, source: 'link', sizesFrom: 'listing',
 };
 const learner = new Learner();
 learner.loadBuiltIn();
@@ -66,9 +66,13 @@ function ensureTryOn() {
 
 /* ---------- 1 · link ---------- */
 const STEPS = ['read', 'photos', 'measure', 'build'];
-function showLoading(on) {
+function showLoading(on, fromPhotos = false) {
   $('heroForm').hidden = on; $('loading').hidden = !on;
-  if (on) document.querySelectorAll('.checklist li').forEach(li => { li.className = ''; });
+  if (!on) return;
+  document.querySelectorAll('.checklist li').forEach(li => { li.className = ''; });
+  document.querySelector('.checklist li[data-s="read"]').hidden = fromPhotos;
+  document.querySelector('.checklist li[data-s="photos"]').textContent = fromPhotos ? 'Looking at your photos' : 'Finding the best photos';
+  $('loadingTitle').textContent = fromPhotos ? 'Building your sunglasses…' : 'Getting your sunglasses…';
 }
 function check(step, how) {
   document.querySelector(`.checklist li[data-s="${step}"]`).className = how;
@@ -81,8 +85,9 @@ function showError(msg, offerPhotos = false) {
   el.append(msg);
   if (offerPhotos) {
     const p = document.createElement('div'); p.style.marginTop = '8px';
-    const b = document.createElement('button'); b.className = 'link-btn'; b.textContent = 'Or choose the shop\'s product photo from your phone';
-    b.onclick = () => $('filePhotos').click();
+    const own = state.source === 'photos';
+    const b = document.createElement('button'); b.className = 'link-btn'; b.textContent = own ? 'Choose other photos' : 'Or upload the shop\'s product photo instead';
+    b.onclick = () => pickPhotos(!own);
     p.append(b); el.append(p);
   }
   el.hidden = false;
@@ -118,23 +123,55 @@ $('btnExample').onclick = async e => {
   e.preventDefault();
   $('linkError').hidden = true; showLoading(true); check('read', 'now'); await sleep(250);
   const d = demoListing();
-  state.title = d.title; readSizes(d.text);
+  state.title = d.title; readSizes(d.text); state.source = 'example'; state.sizesFrom = 'listing';
   check('photos', 'now'); await nextFrame();
   state.photos = [];
   for (const c of d.images) { addPhoto(c); await nextFrame(); }
   finish().catch(failed);
 };
-$('filePhotos').addEventListener('change', async e => {
+/* ---------- 1b · or upload photos (button, drag and drop, or paste) ---------- */
+// keepListing: the photos stand in for a listing that was read but whose photos couldn't be
+// downloaded, so its name and sizes are kept. Otherwise it's a fresh pair.
+let keepListing = false;
+function pickPhotos(keep = false) { keepListing = keep; $('filePhotos').click(); }
+$('btnUpload').onclick = () => pickPhotos(false);
+$('filePhotos').addEventListener('change', e => {
   const files = [...e.target.files]; e.target.value = '';
-  if (!files.length) return;
-  $('linkError').hidden = true; showLoading(true); check('photos', 'now');
+  importFiles(files, keepListing); keepListing = false;
+});
+async function importFiles(files, keep = false) {
+  files = files.filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|avif|heic|heif)$/i.test(f.name || '')).slice(0, 10);
+  if (!files.length) return toast('Those aren\'t photos. Choose photos of the sunglasses.', true);
+  $('linkError').hidden = true; showLoading(true, true); check('photos', 'now');
+  if (!keep) { state.title = 'Your sunglasses'; readSizes(''); state.sizesFrom = 'none'; }
+  state.source = 'photos';
   state.photos = [];
   for (const f of files) {
-    try { const img = new Image(); img.src = URL.createObjectURL(f); await img.decode(); addPhoto(img); } catch { /* not an image */ }
+    try { const img = new Image(); img.src = URL.createObjectURL(f); await img.decode(); addPhoto(img); } catch { /* not an image this browser can open */ }
     await nextFrame();
   }
+  if (!state.photos.length) return failed(new UserError('Those photos couldn\'t be opened. Try JPEG or PNG photos.'));
   if (!state.title) state.title = 'Your sunglasses';
   finish().catch(failed);
+}
+// drop photos anywhere on the first page
+let dragDepth = 0;
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+const canDrop = () => route() === 'link' && $('loading').hidden;
+window.addEventListener('dragenter', e => { if (!hasFiles(e) || !canDrop()) return; e.preventDefault(); dragDepth++; $('dropVeil').hidden = false; });
+window.addEventListener('dragover', e => { if (hasFiles(e) && canDrop()) e.preventDefault(); });
+window.addEventListener('dragleave', e => { if (!hasFiles(e)) return; if (--dragDepth <= 0) { dragDepth = 0; $('dropVeil').hidden = true; } });
+window.addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; $('dropVeil').hidden = true;
+  if (canDrop()) importFiles([...e.dataTransfer.files]);
+});
+// paste a copied photo
+window.addEventListener('paste', e => {
+  if (!canDrop()) return;
+  const files = [...(e.clipboardData?.files || [])].filter(f => /^image\//.test(f.type));
+  if (!files.length) return;
+  e.preventDefault(); importFiles(files);
 });
 
 function readSizes(text) {
@@ -165,11 +202,13 @@ function addPhoto(img) {
 async function importLink(url) {
   if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
   $('linkError').hidden = true;
+  // forget the previous pair (if this page can't be read, uploaded photos start from scratch)
+  state.source = 'link'; state.title = ''; readSizes(''); state.sizesFrom = 'none';
   showLoading(true); check('read', 'now');
   try {
     const info = await fetchListing(url);
     state.title = info.title || 'Your sunglasses';
-    readSizes(info.text);
+    readSizes(info.text); state.sizesFrom = 'listing';
     check('photos', 'now');
     const urls = info.images.slice(0, 10);
     if (!urls.length) throw new UserError('We couldn\'t find any product photos on that page. Is it the page for one pair of sunglasses?');
@@ -219,11 +258,19 @@ async function finish() {
   // the clearest straight-on photo becomes the front; a long side-on shot (if any) shapes the arms
   const byFront = state.photos.slice().sort((a, b) => b.scores.front - a.scores.front);
   state.front = null; state.frontSeg = null; state.variant = 'standard';
+  // A scan that doesn't come out pair-shaped (two lenses side by side) is probably not a straight
+  // front view, or not sunglasses at all: try the next photo first.
+  let fallback = null;
   for (const p of byFront.slice(0, 3)) {
     if (p.scores.front < 0.05 && state.photos.length > 1) break;
-    try { useScan(p, scanFront(p)); break; } catch { /* try the next photo */ }
+    let r; try { r = scanFront(p); } catch { continue; }
+    if ((r.seg.stats?.shape ?? 1) >= 0.12) { useScan(p, r); break; }
+    fallback = fallback || [p, r];
   }
-  if (!state.front) throw new UserError('None of the photos shows the sunglasses straight from the front, so we can\'t build them. Try another shop\'s listing for the same pair.');
+  if (!state.front && fallback && state.source !== 'photos') useScan(...fallback);
+  if (!state.front) throw new UserError(state.source === 'photos'
+    ? 'We couldn\'t find the sunglasses in those photos. Use a photo taken straight from the front, with the whole pair on a plain, light background.'
+    : 'None of the photos shows the sunglasses straight from the front, so we can\'t build them. Try another shop\'s listing for the same pair.');
   const sideCand = state.photos.filter(p => p !== state.front).sort((a, b) => b.scores.side - a.scores.side)[0];
   state.side = null; state.sideSeg = null;
   if (sideCand && sideCand.scores.side >= 0.3) { try { state.sideSeg = segmentArm(sideCand); state.side = sideCand; } catch { /* arms are generated */ } }
@@ -266,10 +313,15 @@ function build() {
 function showPair() {
   $('pairTitle').textContent = state.title || 'Your sunglasses';
   $('pairThumb').src = state.front ? state.front.thumb : '';
-  const s = state.sizes;
+  const s = state.sizes, mine = state.sizesFrom === 'you';
   $('pairSizes').textContent = s.lensWidth
-    ? `Listed size ${s.lensWidth}${s.bridge ? '□' + s.bridge : ''}${s.temple ? ' ' + s.temple : ''}${state.extras.material ? ' · ' + state.extras.material : ''}`
-    : (s.frameWidth ? `Listed width ${s.frameWidth} mm` : 'No sizes in the listing: set the width to match');
+    ? `${mine ? 'Size' : 'Listed size'} ${s.lensWidth}${s.bridge ? '□' + s.bridge : ''}${s.temple ? ' ' + s.temple : ''}${state.extras.material ? ' · ' + state.extras.material : ''}`
+    : s.frameWidth ? `Listed width ${s.frameWidth} mm`
+    : state.source === 'photos' ? 'Your photos' : 'No sizes in the listing';
+  const noSize = !s.lensWidth && !s.frameWidth;
+  $('sizeForm').hidden = !(noSize || mine);
+  if (noSize) $('sizeInput').value = '';
+  $('btnResetSize').textContent = noSize ? 'Reset the width' : mine ? 'Reset to the size you typed' : 'Reset to the listing\'s size';
   setSliders();
   const th = $('thumbs'); th.innerHTML = '';
   state.photos.forEach(p => {
@@ -360,6 +412,19 @@ let rebuildTimer = 0;
 function rebuildSoon() { clearTimeout(rebuildTimer); rebuildTimer = setTimeout(() => { try { build(); } catch (e) { toast('Couldn\'t update the model: ' + e.message, true); } }, 180); }
 $('adjWidth').addEventListener('input', e => { state.width = +e.target.value; $('outWidth').textContent = state.width + ' mm'; rebuildSoon(); });
 $('adjArm').addEventListener('input', e => { state.arm = +e.target.value; $('outArm').textContent = state.arm + ' mm'; rebuildSoon(); });
+// "52 18 145" from inside the arm: lens width, bridge, arm length
+$('sizeForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const raw = $('sizeInput').value.trim();
+  const m = parseMeasurements(raw.replace(/^\s*(\d{2})\D+(\d{2})\s*$/, '$1□$2'));
+  if (!m.lensWidth || !m.bridge) return toast('Type the numbers printed inside the arm, like 52 18 145 (lens width, bridge, arm length).', true);
+  state.sizes = { ...state.sizes, lensWidth: m.lensWidth, bridge: m.bridge, temple: m.temple || state.sizes.temple, frameWidth: null };
+  state.sizesFrom = 'you';
+  $('sizeInput').value = `${m.lensWidth} ${m.bridge}${m.temple ? ' ' + m.temple : ''}`;
+  $('sizeInput').blur();
+  measure(); build(); showPair();
+  toast(`Set to true size: ${state.width} mm across the front.`);
+});
 $('btnResetSize').onclick = () => { state.width = state.listed.width; state.arm = state.listed.arm; setSliders(); rebuildSoon(); };
 $('btnToTry').onclick = () => go('try');
 function useAsFront(p) {
