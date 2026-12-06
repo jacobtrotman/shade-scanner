@@ -36,8 +36,11 @@ The app opens in your browser. Keep the small terminal window open while you use
 
    **Or upload photos** instead of a link: shop photos or your own, with one taken straight from
    the front on a plain background (plus a side view if you have one). Screenshots of a shop
-   page work too: the app zooms in on the sunglasses. On a computer you can also drag photos
-   onto the page or paste a copied photo. For a true size, type the numbers printed inside the
+   page work too: the app zooms in on the sunglasses. Shop photos often show the pair with its
+   arms folded behind the lenses; the app leaves those out of the front (they are built as
+   open arms instead), opens up the gap under the bridge, and puts the hinges where the folded
+   arms join the frame. On a computer you can also drag photos onto the page or paste a copied
+   photo. For a true size, type the numbers printed inside the
    arm (such as `52 18 145`) on the next page.
 2. **Adjust:** turn the 3D model around, and change the width, curve or arm length if needed.
    **Curve** is how far the frame wraps around your face, from flat to a sports wraparound.

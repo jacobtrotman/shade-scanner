@@ -709,7 +709,7 @@ export function segmentFront(canvas, opts = {}) {
     const sep = sepOf(s), wC = sep > 45 ? 1 : sep > 25 ? 0.6 : 0.25, wS = sep > 60 ? 0.3 : 0.55;
     const lc = lensCenters[s].filter(c => frameMain.every(f => cdist(c, f) > 18));
     const L = lc.length ? lc : lensCenters[s];
-    const cand = new Uint8Array(w * h);
+    const cand = new Uint8Array(w * h), byColour = new Uint8Array(w * h);
     for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) {
       if ((x < cx ? 0 : 1) !== s) continue;
       const i = y * w + x; if (!filled[i] || synth[i]) continue;
@@ -720,6 +720,7 @@ export function segmentFront(canvas, opts = {}) {
       const ec = (dl - df) / (dl + df + 12);
       const es = Math.max(-1.5, Math.min(1.5, (Rr - dtF[i]) / Math.max(1.5, Rr * 0.45)));
       if (wC * ec + wS * es < 0 && dtF[i] >= Math.min(1.5, Rr * 0.5)) cand[i] = 1;
+      if (ec < 0) byColour[i] = 1;
     }
     let [sx, sy] = seed;
     if (!cand[sy * w + sx]) { // move the seed onto the nearest lens pixel
@@ -735,11 +736,21 @@ export function segmentFront(canvas, opts = {}) {
     // keep each lens on its own side of the bridge
     for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if ((x < cx ? 0 : 1) !== s) m[y * w + x] = 0;
     const a = countMask(m);
-    return { m, ok: a >= sideArea[s] * 0.15 && a <= sideArea[s] * (rimless || Rr < 8 ? 0.985 : 0.92) };
+    // the lens by colour alone (no help from where it is), as a convex outline
+    let core = null;
+    {
+      let bx = sx, by = sy, bd = byColour[by * w + bx] ? 0 : Infinity;
+      if (bd) for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if (byColour[y * w + x]) { const dd = (x - seed[0]) ** 2 + (y - seed[1]) ** 2; if (dd < bd) { bd = dd; bx = x; by = y; } }
+      if (bd < Infinity) {
+        const c = componentAt(openM(byColour, w, h, Math.max(1, Rr * 0.2)), w, h, bx, by);
+        if (countMask(c) > a * 0.3) core = convexHullMask(fillHoles(closeM(c, w, h, 3), w, h), w, h);
+      }
+    }
+    return { m, core, ok: a >= sideArea[s] * 0.15 && a <= sideArea[s] * (rimless || Rr < 8 ? 0.985 : 0.92) };
   };
   const rimless = o.rimless || (rim != null && rim <= 3 && !(sepOf(0) > 45 && sepOf(1) > 45));
   const lens = new Uint8Array(w * h);
-  const modesUsed = [];
+  const modesUsed = [], cores = [null, null];
   for (let s = 0; s < 2; s++) {
     if (!seeds[s] || !lensCenters[s].length) continue;
     let r = lensSide(s, R), mode = 'color';
@@ -750,47 +761,135 @@ export function segmentFront(canvas, opts = {}) {
       r = { m }; mode = 'inset';
     }
     modesUsed.push(mode);
+    cores[s] = r.core || null;
     for (let i = 0; i < w * h; i++) if (r.m[i]) lens[i] = 1;
+  }
+  const bothColour = modesUsed.length === 2 && modesUsed.every(m => m !== 'inset');
+  // Each lens's extent, and how far the frame normally reaches beyond the lenses (measured along
+  // the top half of the outline, where every frame has a rim).
+  const lensReach = () => {
+    const lb = [0, 1].map(s => { let x0 = w, x1 = -1, y0 = h, y1 = -1, sy = 0, n = 0;
+      for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if (lens[y * w + x] && (x < cx ? 0 : 1) === s) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; sy += y; n++; }
+      return n ? { x0, x1, y0, y1, cy: sy / n } : null; });
+    if (!lb[0] || !lb[1]) return null;
+    const dL = distanceTransform(notMask(lens), w, h, false);
+    const reach = [];
+    for (let y = box.y0 + 1; y < box.y1; y++) for (let x = box.x0 + 1; x < box.x1; x++) {
+      const i = y * w + x; if (!filled[i] || lens[i]) continue;
+      const s = x < cx ? 0 : 1; if (y > lb[s].cy) continue;
+      if (!filled[i - 1] || !filled[i + 1] || !filled[i - w] || !filled[i + w]) reach.push(dL[i]);
+    }
+    reach.sort((a, b) => a - b);
+    return { lb, dL, typical: reach.length ? reach[Math.floor(reach.length * 0.5)] : R };
+  };
+  // Crumbs left over after a cut, no longer attached to the pair.
+  const dropCrumbs = tot => {
+    let n = 0; const kept = keepComponents(filled, w, h, c => c.area >= tot * 0.01);
+    for (let i = 0; i < w * h; i++) if (filled[i] && !kept[i]) { filled[i] = 0; fg[i] = 0; lens[i] = 0; n++; }
+    box = bboxOf(filled, w, h) || box;
+    return n;
+  };
+
+  // The gap under the bridge. Through a see-through frame the photo shows whatever is behind it
+  // there (the folded arms, the table); the outline closes over it and the lenses spill into it.
+  // Colour alone finds each lens cleanly, and lenses are convex: whatever lies outside the hull of
+  // a lens's own colour and runs into the middle is not lens. Then the gap below the bridge is
+  // opened up, keeping a rim's width of frame around each lens.
+  let noseCut = 0;
+  if (bothColour && cores[0] && cores[1]) {
+    const ax = Math.round(cx), band = Math.max(2, R * 0.6);
+    const both = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) both[i] = cores[0][i] || cores[1][i] ? 1 : 0;
+    const near = dilate(both, w, h, 2), leak = new Uint8Array(w * h);
+    let lensA = 0, inCore = 0;
+    for (let i = 0; i < w * h; i++) if (lens[i]) { lensA++; if (near[i]) inCore++; else leak[i] = 1; }
+    if (inCore >= lensA * 0.75) { // colour accounts for most of the lenses: trust it
+      const { lab: ll, comps: lcs } = labelComponents(leak, w, h), drop = new Uint8Array(lcs.length + 1);
+      lcs.forEach(c => { if (c.x0 <= ax + band && c.x1 >= ax - band && c.area > lensA * 0.004) drop[c.id] = 1; });
+      const spilled = new Uint8Array(w * h); let nSpill = 0;
+      for (let i = 0; i < w * h; i++) if (drop[ll[i]]) { lens[i] = 0; spilled[i] = 1; nSpill++; }
+      const rr = nSpill ? lensReach() : null;
+      if (rr) {
+        const { lb, dL, typical } = rr;
+        const reachN = Math.max(R * 1.2, typical * 1.15) + 1;
+        // the bridge: from the top of the outline down to the first sharp change in brightness
+        let top = -1;
+        for (let y = box.y0; y <= box.y1; y++) if (filled[y * w + ax] && !synth[y * w + ax]) { top = y; break; }
+        const k = Math.max(1, Math.round(R * 0.3));
+        const lum = y => { let t = 0, n = 0; for (let x = ax - k; x <= ax + k; x++) { const p = (y * w + x) * 4; t += d[p] + d[p + 1] + d[p + 2]; n++; } return t / (3 * n); };
+        let yB = top + Math.round(typical * 2);
+        for (let y = top + Math.max(3, Math.round(typical * 0.8)); top >= 0 && y < Math.min(box.y1 - 1, top + box.h * 0.5); y++) if (Math.abs(lum(y + 1) - lum(y - 1)) > 40) { yB = y; break; }
+        const xa = Math.round((lb[0].x0 + lb[0].x1) / 2), xb = Math.round((lb[1].x0 + lb[1].x1) / 2);
+        const cut = new Uint8Array(w * h);
+        for (let y = Math.max(yB + 1, box.y0); y <= box.y1; y++) for (let x = xa; x <= xb; x++) {
+          const i = y * w + x; if (filled[i] && !lens[i] && !synth[i] && dL[i] > reachN) cut[i] = 1;
+        }
+        // only what joins up with where the lens spilled over
+        const sp = dilate(spilled, w, h, 2), { lab: cl, comps: cc } = labelComponents(cut, w, h), hit = new Uint8Array(cc.length + 1);
+        for (let i = 0; i < w * h; i++) if (cl[i] && sp[i]) hit[cl[i]] = 1;
+        const tot = countMask(filled);
+        let n = 0; for (let i = 0; i < w * h; i++) if (hit[cl[i]]) n++;
+        if (n < tot * 0.15) for (let i = 0; i < w * h; i++) if (hit[cl[i]]) { filled[i] = 0; fg[i] = 0; noseCut++; }
+        if (noseCut) noseCut += dropCrumbs(tot);
+        if (o.debug) o.debug.nose = { spilled: nSpill, yB, top, reachN, typical, cut: noseCut };
+      }
+    }
   }
   // Arms seen from the front: they run backwards from the hinges, and their ends often show
   // below the frame's outer corners. The 3D arms are built separately, so cut anything that lies
   // well outside the rim in the lower outer corners.
-  let armsCut = 0;
-  if (modesUsed.length === 2 && modesUsed.every(m => m !== 'inset')) {
-    const lb = [0, 1].map(s => { let x0 = w, x1 = -1, y0 = h, y1 = -1, sy = 0, n = 0;
-      for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if (lens[y * w + x] && (x < cx ? 0 : 1) === s) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; sy += y; n++; }
-      return n ? { x0, x1, y0, y1, cy: sy / n } : null; });
-    if (lb[0] && lb[1]) {
-      const dL = distanceTransform(notMask(lens), w, h, false);
-      // how far the frame normally reaches beyond the lenses: along the top half of the outline
-      const reach = [];
-      for (let y = box.y0 + 1; y < box.y1; y++) for (let x = box.x0 + 1; x < box.x1; x++) {
-        const i = y * w + x; if (!filled[i] || lens[i]) continue;
-        const s = x < cx ? 0 : 1; if (y > lb[s].cy) continue;
-        if (!filled[i - 1] || !filled[i + 1] || !filled[i - w] || !filled[i + w]) reach.push(dL[i]);
-      }
-      reach.sort((a, b) => a - b);
-      const typical = reach.length ? reach[Math.floor(reach.length * 0.5)] : R;
-      const far = Math.max(R * 1.6, typical * 1.4) + box.w * 0.012;
-      const cut = new Uint8Array(w * h);
-      for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) {
-        const i = y * w + x; if (!filled[i] || lens[i] || dL[i] <= far) continue;
-        const s = x < cx ? 0 : 1, L = lb[s];
-        const outer = s === 0 ? x < L.x0 : x > L.x1;
-        if (outer && y > L.cy + (L.y1 - L.y0) * 0.15) cut[i] = 1;
-      }
-      const { lab: cl, comps: cc } = labelComponents(cut, w, h);
-      const tot = countMask(filled), gone = new Uint8Array(cc.length + 1);
-      cc.forEach(c => { if (c.area < tot * 0.04) gone[c.id] = 1; });
-      for (let i = 0; i < w * h; i++) if (gone[cl[i]]) { filled[i] = 0; fg[i] = 0; armsCut++; }
-      if (armsCut) {
-        // leftover crumbs that are no longer attached to the pair
-        const kept = keepComponents(filled, w, h, c => c.area >= tot * 0.01);
-        for (let i = 0; i < w * h; i++) if (filled[i] && !kept[i]) { filled[i] = 0; fg[i] = 0; armsCut++; }
-        box = bboxOf(filled, w, h) || box;
-      }
-      if (o.debug) o.debug.arms = { far, typical, cut: armsCut };
+  let armsCut = 0, hingeYpx = null;
+  const fit = bothColour ? lensReach() : null;
+  if (fit) {
+    const { lb, dL, typical } = fit;
+    const far = Math.max(R * 1.6, typical * 1.4) + box.w * 0.012;
+    const cut = new Uint8Array(w * h);
+    for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) {
+      const i = y * w + x; if (!filled[i] || lens[i] || dL[i] <= far) continue;
+      const s = x < cx ? 0 : 1, L = lb[s];
+      const outer = s === 0 ? x < L.x0 : x > L.x1;
+      if (outer && y > L.cy + (L.y1 - L.y0) * 0.15) cut[i] = 1;
     }
+    const { lab: cl, comps: cc } = labelComponents(cut, w, h);
+    const tot = countMask(filled), gone = new Uint8Array(cc.length + 1);
+    // A piece cut beside the frame (not below it) is a folded arm's hinge knuckle: the arm joins
+    // the frame there, so it marks the height of the hinges.
+    const knuckle = [null, null];
+    cc.forEach(c => {
+      if (c.area >= tot * 0.04) return;
+      gone[c.id] = 1;
+      const s = c.sx / c.area < cx ? 0 : 1, L = lb[s];
+      if (c.sy / c.area < L.y1 - (L.y1 - L.y0) * 0.05 && c.area > typical * typical * 0.3 && (!knuckle[s] || c.area > knuckle[s].area)) knuckle[s] = c;
+    });
+    for (let i = 0; i < w * h; i++) if (gone[cl[i]]) { filled[i] = 0; fg[i] = 0; armsCut++; }
+    // Trim the knuckle's base back to where the frame's side runs just above it.
+    let stubs = 0;
+    const ky = [], trimmed = [];
+    for (const s of [0, 1]) {
+      const c = knuckle[s]; if (!c) continue;
+      const outer = y => { // the frame's outermost column in a row, on this side
+        if (s === 0) { for (let x = box.x0; x < cx; x++) if (filled[y * w + x]) return x; }
+        else { for (let x = box.x1; x > cx; x--) if (filled[y * w + x]) return x; }
+        return -1;
+      };
+      const above = [];
+      for (let y = Math.max(box.y0, c.y0 - Math.round(typical) - 2); y < c.y0 - 1; y++) { const x = outer(y); if (x >= 0) above.push(x); }
+      if (above.length < 3) continue;
+      above.sort((a, b) => a - b);
+      const lim = above[above.length >> 1];
+      for (let y = Math.max(0, c.y0 - 1); y <= Math.min(h - 1, c.y1 + 1); y++) for (let x = box.x0; x <= box.x1; x++) {
+        const i = y * w + x; if (!filled[i] || lens[i] || synth[i] || (s === 0 ? x >= lim : x <= lim)) continue;
+        trimmed.push(i); stubs++;
+      }
+      ky.push(c.sy / c.area);
+    }
+    if (stubs <= tot * 0.015) { // more than that is not a knuckle: leave it, and the hinge height
+      for (const i of trimmed) { filled[i] = 0; fg[i] = 0; }
+      if (ky.length) hingeYpx = ky.reduce((a, b) => a + b, 0) / ky.length;
+      armsCut += stubs;
+    } else stubs = 0;
+    if (armsCut) armsCut += dropCrumbs(tot);
+    if (o.debug) o.debug.arms = { far, typical, cut: armsCut, stubs, hingeYpx };
   }
   const frame = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) frame[i] = filled[i] && !lens[i] ? 1 : 0;
@@ -814,9 +913,9 @@ export function segmentFront(canvas, opts = {}) {
     translucent = n ? k / n : 0;
   }
   const clearFrame = fn > 50 && (o.clearFrame ?? (frameBgDist < 38 || translucent > 0.35));
-  const stats = { shape: sel.chosen.shape ?? null, rimJump, frameBgDist, edgeAdded: added / Math.max(1, countMask(filled)), sep: Math.min(sepOf(0), sepOf(1)), rim: R / box.w, rimFound: rim != null, translucent, bridge, armsCut: armsCut / Math.max(1, countMask(filled)) };
+  const stats = { shape: sel.chosen.shape ?? null, rimJump, frameBgDist, edgeAdded: added / Math.max(1, countMask(filled)), sep: Math.min(sepOf(0), sepOf(1)), rim: R / box.w, rimFound: rim != null, translucent, bridge, armsCut: armsCut / Math.max(1, countMask(filled)), noseCut: noseCut / Math.max(1, countMask(filled)) };
 
-  return { w, h, bg, fg, filled, lens, frame, synth, box, seeds, modes: modesUsed, lensColor, frameColor, clear, clearFrame, bridge, stats, transparentBg: !!o.maskOverride, canvas, lab: sel.lab, others: sel.others, confidence: sel.chosen.shape ?? 0, roi: o.roi };
+  return { w, h, bg, fg, filled, lens, frame, synth, box, seeds, hingeYpx, modes: modesUsed, lensColor, frameColor, clear, clearFrame, bridge, stats, transparentBg: !!o.maskOverride, canvas, lab: sel.lab, others: sel.others, confidence: sel.chosen.shape ?? 0, roi: o.roi };
 }
 
 // Edge strength (Sobel, brightness + colour), roughly in 0..255 units per pixel step.
@@ -1283,6 +1382,48 @@ function marchSheet(field, iso, map, zFront, zBack) {
 
 // Copy the photo crop into a texture and "bleed" the masked colours outward so that
 // background colour never leaks into the model's edges.
+// What shows through a tinted lens in a product photo (the folded arms, the far side of the
+// frame, the studio) is not part of the lens. Keep the lens's own tint and gradient: the median
+// colour of a coarse grid of cells over each lens, blended smoothly from cell to cell.
+function smoothLensCanvas(src, lens, w, h) {
+  const out = document.createElement('canvas'); out.width = w; out.height = h;
+  const ctx = out.getContext('2d', { willReadFrequently: true }); ctx.drawImage(src, 0, 0);
+  const img = ctx.getImageData(0, 0, w, h), p = img.data;
+  const { lab, comps } = labelComponents(lens, w, h);
+  const NX = 5, NY = 6, med = a => { a.sort((u, v) => u - v); return a[a.length >> 1]; };
+  for (const c of comps) {
+    if (c.area < 200) continue;
+    const cw = c.x1 - c.x0 + 1, chh = c.y1 - c.y0 + 1;
+    const cells = Array.from({ length: NX * NY }, () => [[], [], []]);
+    for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) {
+      const i = y * w + x; if (lab[i] !== c.id) continue;
+      const k = Math.min(NY - 1, ((y - c.y0) * NY / chh) | 0) * NX + Math.min(NX - 1, ((x - c.x0) * NX / cw) | 0);
+      for (let q = 0; q < 3; q++) cells[k][q].push(p[i * 4 + q]);
+    }
+    let col = cells.map(cl => (cl[0].length >= 12 ? cl.map(med) : null));
+    for (let pass = 0; pass < NX + NY && col.some(v => !v); pass++) { // empty cells take their neighbours' colour
+      col = col.map((v, k) => {
+        if (v) return v;
+        const cx = k % NX, cy = (k / NX) | 0, nb = [];
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const xx = cx + dx, yy = cy + dy; if (xx >= 0 && yy >= 0 && xx < NX && yy < NY && col[yy * NX + xx]) nb.push(col[yy * NX + xx]); }
+        return nb.length ? [0, 1, 2].map(q => nb.reduce((a, u) => a + u[q], 0) / nb.length) : null;
+      });
+    }
+    if (col.some(v => !v)) continue;
+    for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) {
+      const i = y * w + x; if (lab[i] !== c.id) continue;
+      const fx = Math.max(0, Math.min(NX - 1, (x - c.x0 + 0.5) * NX / cw - 0.5)), fy = Math.max(0, Math.min(NY - 1, (y - c.y0 + 0.5) * NY / chh - 0.5));
+      const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(NX - 1, x0 + 1), y1 = Math.min(NY - 1, y0 + 1), ax = fx - x0, ay = fy - y0;
+      for (let q = 0; q < 3; q++) {
+        const top = col[y0 * NX + x0][q] * (1 - ax) + col[y0 * NX + x1][q] * ax, bot = col[y1 * NX + x0][q] * (1 - ax) + col[y1 * NX + x1][q] * ax;
+        p[i * 4 + q] = top * (1 - ay) + bot * ay;
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return out;
+}
+
 function paddedTexture(srcCanvas, mask, w, crop, passes = 14) {
   const c = document.createElement('canvas');
   c.width = crop.w; c.height = crop.h;
@@ -1380,7 +1521,7 @@ function buildTempleMesh(sideSeg, lengthMm, thicknessMm, material) {
 export const DEFAULT_PARAMS = {
   frameWidthMm: 140, thicknessMm: 4.5, wrapMm: 9, lensBulgeMm: 3,
   templeLengthMm: 145, templeThicknessMm: 3, lensOpacity: 0.85, lensTint: null,
-  lensUsePhoto: true, lensMirror: 0.0, frameGloss: 0.6, gridRes: 320, symmetric: true,
+  lensUsePhoto: true, lensSmooth: true, lensMirror: 0.0, frameGloss: 0.6, gridRes: 320, symmetric: true,
 };
 
 export function buildModel(front, side, params) {
@@ -1466,7 +1607,7 @@ export function buildModel(front, side, params) {
   if (countMask(lens) > 50) {
     const lensGeo = marchSheet(lensField, 0.5, map, (gx, gy, x) => bend(x) + P.thicknessMm * 0.55 + dome(gx, gy), null);
     lensGeo.computeVertexNormals();
-    const lensTex = paddedTexture(canvas, lens, w, crop);
+    const lensTex = paddedTexture(P.lensSmooth ? smoothLensCanvas(canvas, lens, w, h) : canvas, lens, w, crop);
     const tintRGB = P.lensTint || front.lensColor;
     const lensMat = new THREE.MeshPhysicalMaterial({
       color: P.lensUsePhoto && !front.clear ? 0xffffff : new THREE.Color(`rgb(${tintRGB.map(v => Math.round(v)).join(',')})`),
@@ -1488,7 +1629,8 @@ export function buildModel(front, side, params) {
   for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if (frame[y * w + x]) {
     if (x <= xmin + band) { yl += y; nl++; } if (x >= xmax - band) { yr += y; nr++; }
   }
-  const hingeYpx = ((nl ? yl / nl : cyPx) + (nr ? yr / nr : cyPx)) / 2;
+  // where the photo showed the folded arms' knuckles, else the middle of the frame's ends
+  const hingeYpx = Number.isFinite(front.hingeYpx) ? front.hingeYpx : ((nl ? yl / nl : cyPx) + (nr ? yr / nr : cyPx)) / 2;
   const hingeXmm = ((xmax - xmin) / 2) * mmPerPx - P.templeThicknessMm * 0.5;
   const hingeYmm = -(hingeYpx - cyPx) * mmPerPx;
   const hingeZ = bend(hingeXmm) + P.thicknessMm * 0.5;
