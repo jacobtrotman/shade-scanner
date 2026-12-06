@@ -48,6 +48,29 @@ export function imageToCanvas(img, maxDim = 1000) {
   return c;
 }
 
+/** Part of an image (r in the image's own pixels), at most maxDim pixels on its longer side. */
+export function imageRegionToCanvas(img, r, maxDim = 1000) {
+  const s = Math.min(1, maxDim / Math.max(r.w, r.h));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(r.w * s)); c.height = Math.max(1, Math.round(r.h * s));
+  c.getContext('2d', { willReadFrequently: true }).drawImage(img, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
+  return c;
+}
+
+/**
+ * When the pair is small in the picture (a screenshot of a shop page, a wide shot), where to look
+ * again more closely: the pair plus a margin of plain background, in the image's own pixels.
+ */
+export function zoomRegion(seg, img) {
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height, k = iw / seg.w, b = seg.box;
+  if (b.w > seg.w * 0.55 && b.h > seg.h * 0.3) return null;
+  const mx = b.w * 0.3, my = Math.max(b.h * 0.9, b.w * 0.2);
+  const x0 = Math.max(0, Math.floor((b.x0 - mx) * k)), y0 = Math.max(0, Math.floor((b.y0 - my) * k));
+  const x1 = Math.min(iw, Math.ceil((b.x1 + mx) * k)), y1 = Math.min(ih, Math.ceil((b.y1 + my) * k));
+  if ((x1 - x0) * (y1 - y0) > iw * ih * 0.7) return null; // hardly any closer
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
 /* ------------------------------------------------------------------ */
 /*  Binary mask morphology                                             */
 /* ------------------------------------------------------------------ */
@@ -459,6 +482,22 @@ export function segmentFront(canvas, opts = {}) {
     for (let i = 0; i < w * h; i++) grown[i] = keep.has(fl[i]) ? 1 : 0;
     // the outline sits half outside the object: trim that halo
     grown = erode(grown, w, h, 2);
+    // A reflection or shadow on the table shows up as a faint outline under the pair. Frame parts
+    // that were missed sit around the lenses, not hanging below the object: drop added pieces that
+    // lie mostly below it.
+    {
+      const bottom = new Int32Array(w).fill(-1);
+      for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if (filled[y * w + x]) bottom[x] = y;
+      const extra = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) extra[i] = grown[i] && !filled[i] ? 1 : 0;
+      const { lab: xl, comps: xc } = labelComponents(extra, w, h);
+      const below = new Uint32Array(xc.length + 1), margin = box.h * 0.1;
+      for (let i = 0; i < w * h; i++) { const id = xl[i]; if (!id) continue; const x = i % w, y = (i / w) | 0; if (y > (bottom[x] < 0 ? box.y1 : bottom[x]) + margin) below[id]++; }
+      const drop = new Uint8Array(xc.length + 1); let dropped = 0;
+      xc.forEach(c => { if (below[c.id] > c.area * 0.4) { drop[c.id] = 1; dropped += c.area; } });
+      if (dropped) for (let i = 0; i < w * h; i++) if (drop[xl[i]]) grown[i] = 0;
+      if (o.debug) o.debug.reflection = dropped;
+    }
     let n0 = 0, n1 = 0;
     for (let i = 0; i < w * h; i++) { grown[i] = grown[i] || filled[i] ? 1 : 0; n0 += filled[i]; n1 += grown[i]; }
     const gb = bboxOf(grown, w, h);
@@ -713,6 +752,46 @@ export function segmentFront(canvas, opts = {}) {
     modesUsed.push(mode);
     for (let i = 0; i < w * h; i++) if (r.m[i]) lens[i] = 1;
   }
+  // Arms seen from the front: they run backwards from the hinges, and their ends often show
+  // below the frame's outer corners. The 3D arms are built separately, so cut anything that lies
+  // well outside the rim in the lower outer corners.
+  let armsCut = 0;
+  if (modesUsed.length === 2 && modesUsed.every(m => m !== 'inset')) {
+    const lb = [0, 1].map(s => { let x0 = w, x1 = -1, y0 = h, y1 = -1, sy = 0, n = 0;
+      for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) if (lens[y * w + x] && (x < cx ? 0 : 1) === s) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; sy += y; n++; }
+      return n ? { x0, x1, y0, y1, cy: sy / n } : null; });
+    if (lb[0] && lb[1]) {
+      const dL = distanceTransform(notMask(lens), w, h, false);
+      // how far the frame normally reaches beyond the lenses: along the top half of the outline
+      const reach = [];
+      for (let y = box.y0 + 1; y < box.y1; y++) for (let x = box.x0 + 1; x < box.x1; x++) {
+        const i = y * w + x; if (!filled[i] || lens[i]) continue;
+        const s = x < cx ? 0 : 1; if (y > lb[s].cy) continue;
+        if (!filled[i - 1] || !filled[i + 1] || !filled[i - w] || !filled[i + w]) reach.push(dL[i]);
+      }
+      reach.sort((a, b) => a - b);
+      const typical = reach.length ? reach[Math.floor(reach.length * 0.5)] : R;
+      const far = Math.max(R * 1.6, typical * 1.4) + box.w * 0.012;
+      const cut = new Uint8Array(w * h);
+      for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) {
+        const i = y * w + x; if (!filled[i] || lens[i] || dL[i] <= far) continue;
+        const s = x < cx ? 0 : 1, L = lb[s];
+        const outer = s === 0 ? x < L.x0 : x > L.x1;
+        if (outer && y > L.cy + (L.y1 - L.y0) * 0.15) cut[i] = 1;
+      }
+      const { lab: cl, comps: cc } = labelComponents(cut, w, h);
+      const tot = countMask(filled), gone = new Uint8Array(cc.length + 1);
+      cc.forEach(c => { if (c.area < tot * 0.04) gone[c.id] = 1; });
+      for (let i = 0; i < w * h; i++) if (gone[cl[i]]) { filled[i] = 0; fg[i] = 0; armsCut++; }
+      if (armsCut) {
+        // leftover crumbs that are no longer attached to the pair
+        const kept = keepComponents(filled, w, h, c => c.area >= tot * 0.01);
+        for (let i = 0; i < w * h; i++) if (filled[i] && !kept[i]) { filled[i] = 0; fg[i] = 0; armsCut++; }
+        box = bboxOf(filled, w, h) || box;
+      }
+      if (o.debug) o.debug.arms = { far, typical, cut: armsCut };
+    }
+  }
   const frame = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) frame[i] = filled[i] && !lens[i] ? 1 : 0;
 
@@ -735,7 +814,7 @@ export function segmentFront(canvas, opts = {}) {
     translucent = n ? k / n : 0;
   }
   const clearFrame = fn > 50 && (o.clearFrame ?? (frameBgDist < 38 || translucent > 0.35));
-  const stats = { shape: sel.chosen.shape ?? null, rimJump, frameBgDist, edgeAdded: added / Math.max(1, countMask(filled)), sep: Math.min(sepOf(0), sepOf(1)), rim: R / box.w, rimFound: rim != null, translucent, bridge };
+  const stats = { shape: sel.chosen.shape ?? null, rimJump, frameBgDist, edgeAdded: added / Math.max(1, countMask(filled)), sep: Math.min(sepOf(0), sepOf(1)), rim: R / box.w, rimFound: rim != null, translucent, bridge, armsCut: armsCut / Math.max(1, countMask(filled)) };
 
   return { w, h, bg, fg, filled, lens, frame, synth, box, seeds, modes: modesUsed, lensColor, frameColor, clear, clearFrame, bridge, stats, transparentBg: !!o.maskOverride, canvas, lab: sel.lab, others: sel.others, confidence: sel.chosen.shape ?? 0, roi: o.roi };
 }
@@ -872,9 +951,23 @@ export function segmentSide(canvas, opts = {}) {
     const again = pickArm(o.maskOverride ? keepComponents(bgm.fg, w, h, cc => cc.area >= 30) : cleanForeground(bgm.fg, w, h), w, h);
     arm = again || { mask: rotated, angle: 0, others: [] };
   }
-  const fg = arm.mask;
-  const box = bboxOf(fg, w, h);
+  let fg = arm.mask;
+  let box = bboxOf(fg, w, h);
   if (!box || box.w < 30) throw new Error('Could not find the temple arm in the side photo.');
+
+  // A side photo of the whole pair: the front of the frame (the lens seen side-on) is a tall block
+  // at one end of the arm. How deep it is shows how far the frame wraps back around the face.
+  // Measure it, then keep only the arm.
+  const front = sideFrontBlock(fg, w, h, box, o.debug);
+  if (front) {
+    const arm2 = new Uint8Array(w * h);
+    const cutX = front.left ? box.x0 + front.depth : box.x1 - front.depth;
+    for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x <= box.x1; x++) {
+      const i = y * w + x; if (fg[i] && (front.left ? x >= cutX : x <= cutX)) arm2[i] = 1;
+    }
+    const ab = bboxOf(arm2, w, h);
+    if (ab && ab.w >= box.w * 0.4) { fg = arm2; box = ab; }
+  }
 
   const endStats = (fromLeft) => {
     const span = Math.max(2, Math.round(box.w * 0.1));
@@ -885,10 +978,73 @@ export function segmentSide(canvas, opts = {}) {
     }
     return n ? sy / n : (box.y0 + box.y1) / 2;
   };
-  const yl = endStats(true), yr = endStats(false);
-  const hingeLeft = o.hinge === 'left' ? true : o.hinge === 'right' ? false : yl <= yr; // the ear end droops down
+  let yl = endStats(true), yr = endStats(false);
+  const hingeLeft = o.hinge === 'left' ? true : o.hinge === 'right' ? false : front ? front.left : yl <= yr; // the ear end droops down
+  // Both arms often show in a side photo, parting towards the ears: follow one of them.
+  const one = singleArm(fg, w, h, box, hingeLeft, hingeLeft ? yl : yr);
+  if (one) { fg = one; box = bboxOf(fg, w, h) || box; yl = endStats(true); yr = endStats(false); }
   const hingeY = hingeLeft ? yl : yr;
-  return { w, h, fg, box, hingeLeft, hingeY, canvas: c, others: arm.others };
+  return { w, h, fg, box, hingeLeft, hingeY, canvas: c, others: arm.others, front: front && { depthPx: front.depth, heightPx: front.height } };
+}
+
+// Walk along the arm from the hinge, column by column, keeping the run of pixels that continues
+// the one before. Where two arms part, the second one is left out.
+function singleArm(fg, w, h, box, fromLeft, startY) {
+  const out = new Uint8Array(w * h);
+  let cy = startY, slope = 0, forks = 0;
+  for (let k = 0; k < box.w; k++) {
+    const x = fromLeft ? box.x0 + k : box.x1 - k;
+    const runs = []; let y0 = -1;
+    for (let y = box.y0; y <= box.y1 + 1; y++) {
+      const on = y <= box.y1 && fg[y * w + x];
+      if (on && y0 < 0) y0 = y; else if (!on && y0 >= 0) { runs.push([y0, y - 1]); y0 = -1; }
+    }
+    if (!runs.length) continue;
+    if (runs.length > 1) forks++;
+    const want = cy + slope;
+    let best = runs[0], bd = Infinity;
+    for (const r of runs) { const d = r[0] <= want && want <= r[1] ? 0 : Math.min(Math.abs(r[0] - want), Math.abs(r[1] - want)); if (d < bd) { bd = d; best = r; } }
+    if (bd > box.h * 0.25) continue; // a jump: not the same arm
+    for (let y = best[0]; y <= best[1]; y++) out[y * w + x] = 1;
+    const c = (best[0] + best[1]) / 2; slope = slope * 0.8 + (c - cy) * 0.2; cy = c;
+  }
+  return forks ? out : null;
+}
+
+// The frame front in a side photo: columns at one end that hold far more of the object than the
+// arm does. Returns which end, how many columns deep it is, and how tall.
+function sideFrontBlock(fg, w, h, box, debug) {
+  const n = box.w, col = new Int32Array(n);
+  for (let x = box.x0; x <= box.x1; x++) { let k = 0; for (let y = box.y0; y <= box.y1; y++) k += fg[y * w + x]; col[x - box.x0] = k; }
+  if (n < 40) return null;
+  // the arm on its own: the middle stretch
+  const mid = Array.from(col.slice(Math.floor(n * 0.3), Math.ceil(n * 0.65))).sort((a, b) => a - b);
+  const armH = Math.max(2, mid[Math.floor(mid.length / 2)]);
+  if (debug) { debug.col = Array.from(col); debug.armH = armH; }
+  const maxGap = Math.max(3, n * 0.02), reach = Math.floor(n * 0.42);
+  const run = left => {
+    const at = j => col[left ? j : n - 1 - j];
+    let peak = 0; for (let j = 0; j < reach; j++) peak = Math.max(peak, at(j));
+    const thr = armH + 0.35 * (peak - armH);
+    let depth = 0, started = false, gap = 0;
+    for (let j = 0; j < reach; j++) {
+      if (at(j) > thr) { started = true; depth = j + 1; gap = 0; }
+      else if (started || j > maxGap * 2) { if (++gap > maxGap) break; }
+    }
+    return { left, depth, height: peak };
+  };
+  const a = run(true), b = run(false);
+  const best = a.height * a.depth >= b.height * b.depth ? a : b, other = best === a ? b : a;
+  if (best.depth < 3 || best.height < armH * 1.8 || best.depth > n * 0.4) return null;
+  if (other.height > best.height * 0.75 && other.depth > best.depth * 0.5) return null; // no clear front end
+  return best;
+}
+
+/** How far the frame curves back (mm), from the depth of its front in a side photo (mm). */
+export function wrapFromSideDepth(depthMm) {
+  // calibrated on side views of built models: the front's depth is the lens, the frame and the
+  // end piece (about 14 mm on a flat pair) plus about 0.8 mm per mm of curve
+  return Math.max(2, Math.min(40, (depthMm - 14.5) / 0.8));
 }
 
 export function drawOverlay(ctx, seg, isSide = false, dragBox = null) {
@@ -986,8 +1142,8 @@ export function viewScores(canvas) {
   } catch { /* nothing glasses-like */ }
   try {
     const sd = segmentSide(canvas, { maskOverride: alpha });
-    const ar = sd.box.w / Math.max(1, sd.box.h);
-    if (ar > 3.2) side = Math.min(1, 0.4 + (ar - 3.2) / 4) * Math.min(1, sd.box.w / sd.w / 0.45) * (1 - iou * 0.5)
+    const ar = sd.box.w / Math.max(1, sd.box.h), whole = sd.front ? sd.box.w + sd.front.depthPx : sd.box.w;
+    if (ar > 3.2) side = Math.min(1, 0.4 + (ar - 3.2) / 4 + (sd.front ? 0.25 : 0)) * Math.min(1, whole / sd.w / 0.45) * (1 - iou * 0.5)
       / (1 + 0.35 * (sd.others || []).length); // one long object on its own, not a line of text or a busy scene
   } catch { /* no arm */ }
   return { front, side, transparent: !!alpha };

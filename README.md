@@ -35,10 +35,14 @@ The app opens in your browser. Keep the small terminal window open while you use
    photo from the listed lens width, so they appear at their true size.
 
    **Or upload photos** instead of a link: shop photos or your own, with one taken straight from
-   the front on a plain background (plus a side view for the arms if you have one). On a
-   computer you can also drag photos onto the page or paste a copied photo. For a true size,
-   type the numbers printed inside the arm (such as `52 18 145`) on the next page.
-2. **Adjust:** turn the 3D model around, and change the width or arm length if needed.
+   the front on a plain background (plus a side view if you have one). Screenshots of a shop
+   page work too: the app zooms in on the sunglasses. On a computer you can also drag photos
+   onto the page or paste a copied photo. For a true size, type the numbers printed inside the
+   arm (such as `52 18 145`) on the next page.
+2. **Adjust:** turn the 3D model around, and change the width, curve or arm length if needed.
+   **Curve** is how far the frame wraps around your face, from flat to a sports wraparound.
+   A side-on photo of the whole pair lets the app measure it; otherwise it is estimated from the
+   listing and the frame's shape, and a curve you set is remembered for similar pairs.
    Tell it whether the 3D pair looks right with 👍 or 👎. After a 👎 it shows the other ways
    it can read the photo; tap the one that looks closest. That teaches the scanner (see below).
    If the app picked the wrong photo, open "Use a different photo".

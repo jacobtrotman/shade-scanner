@@ -67,7 +67,17 @@ export class Learner {
   update(rec, good, bad) {
     rec.good = [...new Set(good)]; rec.bad = [...new Set(bad)].filter(v => !rec.good.includes(v)); this.save();
   }
+  setWrap(rec, mm) { rec.wrap = mm; this.save(); }
   remove(rec) { this.local = this.local.filter(r => r !== rec); this.save(); }
+
+  /** How much similar pairs were set to curve around the face (mm), or null if none are close. */
+  wrapFor(f, records = this.records, k = 5) {
+    const near = records.filter(r => r.f && Number.isFinite(r.wrap)).map(r => ({ r, d: dist(f, r.f) }))
+      .filter(n => n.d < 0.45).sort((a, b) => a.d - b.d).slice(0, k);
+    if (!near.length) return null;
+    let s = 0, W = 0; for (const { r, d } of near) { const wgt = 1 / (0.05 + d); s += r.wrap * wgt; W += wgt; }
+    return Math.round(s / W);
+  }
   reset() { this.local = []; this.save(); }
 
   /** Which way of scanning suits a photo described by f? */

@@ -21,7 +21,7 @@ function setup() {
  * Render a pair (THREE.Group from buildModel) to an image.
  * yaw: 0 = straight on, 0.6 = three-quarter view. Returns a data URL.
  */
-export function snapshot(group, { width = 360, height = 220, yaw = 0.55, pitch = 0.18, background = null } = {}) {
+export function snapshot(group, { width = 360, height = 220, yaw = 0.55, pitch = 0.18, background = null, fov = 30 } = {}) {
   if (!R) setup();
   const { renderer, scene, camera } = R;
   renderer.setPixelRatio(1);
@@ -30,7 +30,7 @@ export function snapshot(group, { width = 360, height = 220, yaw = 0.55, pitch =
   const g = group.clone(); // shares geometry and materials; leaves the original where it is
   scene.add(g);
   const box = new THREE.Box3().setFromObject(g), size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
-  camera.aspect = width / height; camera.updateProjectionMatrix();
+  camera.fov = fov; camera.far = 3000 * 30 / fov; camera.aspect = width / height; camera.updateProjectionMatrix();
   const fit = Math.max(size.x / camera.aspect, size.y) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
   const dist = fit * 1.25 + size.z * 0.5;
   camera.position.set(c.x + Math.sin(yaw) * dist, c.y + Math.sin(pitch) * dist, c.z + Math.cos(yaw) * dist);

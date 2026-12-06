@@ -1,6 +1,6 @@
 // Training bench: scan lots of photos, rate each 3D result, and the scanner learns from it.
 // Runs entirely in the browser; the photos are never uploaded.
-import { imageToCanvas, extractAlpha, straighten, segmentFront, buildModel } from './scanner.js';
+import { imageToCanvas, imageRegionToCanvas, zoomRegion, extractAlpha, straighten, segmentFront, buildModel } from './scanner.js';
 import { Learner, VARIANTS, variantById, describe } from './learn.js';
 import { snapshot } from './snapshot.js';
 
@@ -52,9 +52,10 @@ function walk(entry, out) {
 }
 
 /* ---------- scanning ---------- */
-async function loadCanvas(file) {
+// crop: the part of the photo to look at (when the pair is small in it, e.g. a screenshot)
+async function loadCanvas(file, crop = null) {
   const url = URL.createObjectURL(file);
-  try { const img = new Image(); img.src = url; await img.decode(); return imageToCanvas(img, 1000); }
+  try { const img = new Image(); img.src = url; await img.decode(); return { canvas: crop ? imageRegionToCanvas(img, crop, 1000) : imageToCanvas(img, 1000), img }; }
   finally { URL.revokeObjectURL(url); }
 }
 function scan(canvas, variant) {
@@ -83,11 +84,18 @@ async function run() {
     $('queueNote').textContent = `Scanning ${items.length - queue.length} of ${items.length}…`;
     it.state = 'scanning'; refresh(it); await nextFrame();
     try {
-      const canvas = await loadCanvas(it.file);
+      let { canvas, img } = await loadCanvas(it.file);
+      let std = scan(canvas, 'standard');
+      const z = zoomRegion(std, img); // small in the picture: look again, closer
+      if (z) {
+        try {
+          const c2 = imageRegionToCanvas(img, z, 1000), s2 = scan(c2, 'standard');
+          if ((s2.stats?.shape ?? 1) >= (std.stats?.shape ?? 1) * 0.8) { std = s2; canvas = c2; it.crop = z; }
+        } catch { /* keep the first look */ }
+      }
       const tc = imageToCanvas(canvas, 260), flat = document.createElement('canvas'); flat.width = tc.width; flat.height = tc.height;
       const fx = flat.getContext('2d'); fx.fillStyle = '#fff'; fx.fillRect(0, 0, flat.width, flat.height); fx.drawImage(tc, 0, 0); // cut-outs: white, not black
       it.thumb = flat.toDataURL('image/jpeg', 0.75);
-      const std = scan(canvas, 'standard');
       it.feat = describe(std, {});
       const pick = learner.choose(it.feat);
       it.variant = pick.id; it.learned = pick.id !== 'standard';
@@ -154,7 +162,7 @@ async function rateBad(it) {
   const grid = it.el.querySelector('.alt-grid'); grid.innerHTML = '';
   it.options = [];
   let canvas = null;
-  try { canvas = await loadCanvas(it.file); } catch { /* unreadable now */ }
+  try { canvas = (await loadCanvas(it.file, it.crop)).canvas; } catch { /* unreadable now */ }
   for (const v of VARIANTS.filter(x => x.id !== it.firstVariant)) {
     const b = document.createElement('button'); b.className = 'alt wait'; b.innerHTML = `<span>${v.label}</span>`; grid.appendChild(b);
     await nextFrame();

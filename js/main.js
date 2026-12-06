@@ -1,5 +1,5 @@
 // Shade Scanner: 1 · paste a link  →  2 · adjust the 3D pair  →  3 · try them on.
-import { imageToCanvas, extractAlpha, straighten, segmentFront, segmentSide, buildModel, viewScores, frameWidthFromLenses } from './scanner.js';
+import { imageToCanvas, imageRegionToCanvas, zoomRegion, wrapFromSideDepth, extractAlpha, straighten, segmentFront, segmentSide, buildModel, viewScores, frameWidthFromLenses } from './scanner.js';
 import { fetchListing, downloadImage, parseMeasurements, estimateFrameWidth, MATERIAL_THICKNESS, ListingBlocked } from './listing.js';
 import { demoListing } from './demo.js';
 import { Viewer } from './viewer.js';
@@ -17,6 +17,7 @@ const state = {
   title: '', photos: [], front: null, side: null, frontSeg: null, sideSeg: null,
   sizes: {}, extras: {}, listed: { width: 140, arm: 145 }, width: 140, arm: 145, model: null,
   variant: 'standard', feat: null, rated: null, source: 'link', sizesFrom: 'listing',
+  wrap: 9, wrapWhy: 'default', wrapTouched: false, ratedRec: null,
 };
 const learner = new Learner();
 learner.loadBuiltIn();
@@ -182,6 +183,7 @@ function readSizes(text) {
     material: m.material, mirror: m.mirror, shape: m.shape, frameColour: m.frameColour || '',
     clearHint: /clear|transparent|crystal|translucent/i.test(m.frameColour || '') || /\b(clear|transparent|crystal)\s+(acetate|frame|plastic)/i.test(t),
     style: /rimless|frameless/i.test(t) ? 'rimless' : /half[- ]?rim|semi[- ]?rimless/i.test(t) ? 'half-rim' : '',
+    wrapHint: /\bwrap[- ]?(?:around|frame|style|sunglasses|fit|lens)|\bhigh[- ]wrap\b|\bshield\b|\bbase[- ]?(?:curve[- ]?)?[89]\b|\b[89][- ]base\b/i.test(t),
   };
 }
 
@@ -230,7 +232,7 @@ function failed(e) {
 }
 
 function segmentPhoto(photo, variant = 'standard') {
-  let canvas = imageToCanvas(photo.img, 1000);
+  let canvas = photo.crop ? imageRegionToCanvas(photo.img, photo.crop, 1000) : imageToCanvas(photo.img, 1000);
   let alpha = extractAlpha(canvas); // product photos with a transparent background
   if (alpha) { const r = straighten(canvas, alpha); if (r) { canvas = r.canvas; alpha = r.mask; } }
   const hints = {};
@@ -240,14 +242,23 @@ function segmentPhoto(photo, variant = 'standard') {
 }
 // Scan the front photo the standard way, then the way that worked best for similar photos rated before.
 function scanFront(photo) {
-  const seg = segmentPhoto(photo);
+  let seg = segmentPhoto(photo);
+  if (!photo.crop) { // the pair is small in the picture (a screenshot, a wide shot): look again, closer
+    const r = zoomRegion(seg, photo.img);
+    if (r) {
+      photo.crop = r;
+      let near = null; try { near = segmentPhoto(photo); } catch { /* keep the first look */ }
+      if (near && (near.stats?.shape ?? 1) >= (seg.stats?.shape ?? 1) * 0.8) { seg = near; photo.thumb = imageRegionToCanvas(photo.img, r, 200).toDataURL('image/jpeg', 0.8); }
+      else photo.crop = null;
+    }
+  }
   const feat = describe(seg, state.extras);
   const pick = learner.choose(feat);
   let out = { seg, variant: 'standard', feat };
   if (pick.id !== 'standard') { try { out = { seg: segmentPhoto(photo, pick.id), variant: pick.id, feat }; } catch { /* keep the standard scan */ } }
   return out;
 }
-function useScan(photo, r) { state.front = photo; state.frontSeg = r.seg; state.variant = r.variant; state.feat = r.feat; state.rated = null; }
+function useScan(photo, r) { state.front = photo; state.frontSeg = r.seg; state.variant = r.variant; state.feat = r.feat; state.rated = null; state.ratedRec = null; }
 function segmentArm(photo) {
   const c = imageToCanvas(photo.img, 1200);
   return segmentSide(c, { maskOverride: extractAlpha(c) });
@@ -275,6 +286,7 @@ async function finish() {
   state.side = null; state.sideSeg = null;
   if (sideCand && sideCand.scores.side >= 0.3) { try { state.sideSeg = segmentArm(sideCand); state.side = sideCand; } catch { /* arms are generated */ } }
   measure();
+  estimateWrap();
   check('build', 'now'); await nextFrame();
   build();
   check('build', 'ok'); await sleep(450);
@@ -292,13 +304,38 @@ function measure() {
   state.width = state.listed.width; state.arm = state.listed.arm;
 }
 
+// How far the frame curves back around the face (mm from the middle of the front to its ends).
+// Best: measured on a side photo of the whole pair. Otherwise from what was learned on similar
+// photos, the listing's words, and the frame's proportions (sports wraps are long and narrow).
+function estimateWrap() {
+  state.wrapTouched = false;
+  const seg = state.frontSeg, b = seg.box, mmPerPx = state.width / b.w;
+  let mm = 9, why = 'default';
+  const fb = state.sideSeg && state.sideSeg.front;
+  if (fb && fb.heightPx > 0) {
+    mm = wrapFromSideDepth(fb.depthPx * (b.h * mmPerPx) / fb.heightPx); why = 'side';
+  } else {
+    const learned = state.feat && learner.wrapFor(state.feat);
+    if (learned != null) { mm = learned; why = 'learned'; }
+    else {
+      const aspect = b.w / b.h;
+      if (state.extras.wrapHint) { mm = 24; why = 'listing'; }
+      if (aspect > 3.5) { mm += Math.min(14, (aspect - 3.5) * 28); why = why === 'default' ? 'shape' : why; }
+      if ((seg.stats?.armsCut || 0) > 0.002) mm += 5; // arms showing past the corners: the ends turn back
+    }
+  }
+  state.wrap = Math.round(Math.max(2, Math.min(40, mm)));
+  state.wrapWhy = why;
+}
+const wrapWord = mm => mm < 6 ? 'Flat' : mm < 13 ? 'Slight curve' : mm < 21 ? 'Curved' : 'Wraparound';
+
 /* ---------- 2 · adjust ---------- */
 function params() {
   const th = MATERIAL_THICKNESS[state.extras.material] || [4.5, 3];
   const metal = state.extras.material === 'metal' || state.extras.material === 'titanium';
   return {
     frameWidthMm: state.width, templeLengthMm: state.arm, thicknessMm: th[0], templeThicknessMm: th[1],
-    wrapMm: 9, lensBulgeMm: 3, lensOpacity: 0.85, lensMirror: state.extras.mirror ? 0.6 : 0, frameGloss: metal ? 0.85 : 0.6,
+    wrapMm: state.wrap, lensBulgeMm: 3 + Math.max(0, state.wrap - 12) * 0.15, lensOpacity: 0.85, lensMirror: state.extras.mirror ? 0.6 : 0, frameGloss: metal ? 0.85 : 0.6,
     gridRes: isPhone ? 260 : 320, lensUsePhoto: true, symmetric: true,
   };
 }
@@ -350,7 +387,7 @@ function showRating() {
 }
 $('btnGood').onclick = () => {
   if (!state.feat || state.rated) return;
-  learner.add(state.feat, [state.variant], [], { src: 'app' });
+  state.ratedRec = upsertRating([state.variant], []);
   state.rated = 'good'; showRating();
 };
 $('btnBad').onclick = async () => {
@@ -373,7 +410,7 @@ $('btnBad').onclick = async () => {
     catch { b.remove(); continue; } finally { disposeModel(g); }
     b.classList.remove('wait'); shown.push({ v, seg });
     b.onclick = () => {
-      learner.add(state.feat, [v.id], [from], { src: 'app' });
+      state.ratedRec = upsertRating([v.id], [from]);
       state.frontSeg = seg; state.variant = v.id; state.rated = 'bad';
       build(); showRating();
       toast('Thanks! Similar photos will be scanned this way from now on.');
@@ -385,11 +422,17 @@ $('btnBad').onclick = async () => {
 $('btnNone').onclick = () => {
   if (!state.feat) return;
   const tried = [...$('altGrid').querySelectorAll('.alt:not(.wait)')].length ? VARIANTS.map(v => v.id) : [state.variant];
-  learner.add(state.feat, [], tried, { src: 'app' });
+  state.ratedRec = upsertRating([], tried);
   state.rated = 'bad'; showRating();
   if (state.photos.length > 1) $('otherPhoto').open = true;
   toast('Thanks. Try a different photo below, or the same pair on another shop\'s site.');
 };
+// One record per pair: a rating made after setting the curve joins that record.
+function upsertRating(good, bad) {
+  const extra = { src: 'app', ...(state.wrapTouched ? { wrap: state.wrap } : {}) };
+  if (state.ratedRec) { learner.update(state.ratedRec, good, bad); if (state.wrapTouched) learner.setWrap(state.ratedRec, state.wrap); return state.ratedRec; }
+  return learner.add(state.feat, good, bad, extra);
+}
 // Two scans that came out (almost) the same: no point showing both.
 function sameScan(a, b) {
   if (!a || !b || a.w !== b.w || a.h !== b.h) return false;
@@ -405,13 +448,26 @@ function disposeModel(g) {
   });
 }
 function setSliders() {
-  $('adjWidth').value = state.width; $('adjArm').value = state.arm;
+  $('adjWidth').value = state.width; $('adjArm').value = state.arm; $('adjCurve').value = state.wrap;
   $('outWidth').textContent = state.width + ' mm'; $('outArm').textContent = state.arm + ' mm';
+  $('outCurve').textContent = wrapWord(state.wrap);
+  $('curveNote').textContent = { side: 'Measured on the side photo', learned: 'From your earlier corrections to similar pairs', listing: 'The listing says it wraps around', shape: 'Looks like a sports wrap: drag to match the photos' }[state.wrapWhy] || 'From flat to wraparound';
 }
 let rebuildTimer = 0;
 function rebuildSoon() { clearTimeout(rebuildTimer); rebuildTimer = setTimeout(() => { try { build(); } catch (e) { toast('Couldn\'t update the model: ' + e.message, true); } }, 180); }
 $('adjWidth').addEventListener('input', e => { state.width = +e.target.value; $('outWidth').textContent = state.width + ' mm'; rebuildSoon(); });
 $('adjArm').addEventListener('input', e => { state.arm = +e.target.value; $('outArm').textContent = state.arm + ' mm'; rebuildSoon(); });
+$('adjCurve').addEventListener('input', e => {
+  state.wrap = +e.target.value; state.wrapTouched = true; state.wrapWhy = 'you';
+  $('outCurve').textContent = wrapWord(state.wrap); $('curveNote').textContent = 'Set by you';
+  rebuildSoon();
+});
+// A curve you set is remembered with the photo's description, for similar pairs next time.
+$('adjCurve').addEventListener('change', () => {
+  if (!state.feat) return;
+  if (state.ratedRec) learner.setWrap(state.ratedRec, state.wrap);
+  else state.ratedRec = learner.add(state.feat, [], [], { src: 'app', wrap: state.wrap });
+});
 // "52 18 145" from inside the arm: lens width, bridge, arm length
 $('sizeForm').addEventListener('submit', e => {
   e.preventDefault();
@@ -422,7 +478,7 @@ $('sizeForm').addEventListener('submit', e => {
   state.sizesFrom = 'you';
   $('sizeInput').value = `${m.lensWidth} ${m.bridge}${m.temple ? ' ' + m.temple : ''}`;
   $('sizeInput').blur();
-  measure(); build(); showPair();
+  measure(); if (!state.wrapTouched) estimateWrap(); build(); showPair();
   toast(`Set to true size: ${state.width} mm across the front.`);
 });
 $('btnResetSize').onclick = () => { state.width = state.listed.width; state.arm = state.listed.arm; setSliders(); rebuildSoon(); };
@@ -430,7 +486,7 @@ $('btnToTry').onclick = () => go('try');
 function useAsFront(p) {
   try {
     useScan(p, scanFront(p));
-    measure(); build(); showPair();
+    measure(); if (!state.wrapTouched) estimateWrap(); build(); showPair();
     toast('Rebuilt from that photo.');
   } catch { toast('We couldn\'t find the sunglasses in that photo.', true); }
 }
